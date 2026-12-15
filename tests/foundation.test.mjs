@@ -174,7 +174,7 @@ test('connection storage rejects inline authentication and persists only referen
   }
 })
 
-test('first-run UI creates a local project and shows worker state', { skip: !process.env.DW_BROWSER }, async t => {
+test('first-run UI creates a project, saves two bindings and verifies worker completion', { skip: !process.env.DW_BROWSER }, async t => {
   const { start } = await fixture(t)
   const browser = await chromium.launch({ executablePath: process.env.DW_BROWSER })
   try {
@@ -193,6 +193,18 @@ test('first-run UI creates a local project and shows worker state', { skip: !pro
     await page.getByText('Discover resources').click()
     await page.getByText('Customer API', { exact: true }).waitFor()
     await page.getByText('Customer Platform Wiki').waitFor()
+    await page.getByRole('checkbox', { name: 'Customer API' }).check()
+    await page.getByRole('checkbox', { name: 'Stories' }).check()
+    await page.getByText('Save bindings').click()
+    await page.getByText('Bindings saved.').waitFor()
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await page.getByText('Reload saved selection').click()
+      await page.getByText(/Metadata:/).waitFor()
+      if (await page.getByText(/completed.*2\/2/).count()) break
+      await new Promise(resolve => setTimeout(resolve, 150))
+    }
+    await page.getByText(/completed.*2\/2/).waitFor()
+    assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 2)
     await page.getByText('Personal access token').click()
     assert.equal(await page.getByText('Sample resources').count(), 0)
     await page.getByLabel('Organization name or URL').fill('example')

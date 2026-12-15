@@ -78,9 +78,23 @@ with tempfile.TemporaryDirectory(prefix="DynamicWiki portable ") as root:
             sample = api("ado/test", {"auth": "demo"})
             groups = api("ado/resources", {"auth": "demo", "projectId": sample["projects"][0]["id"]})
             assert len(groups) == 4 and all(group["ok"] for group in groups)
+            scope = {"auth": "demo", "localProjectId": project["id"], "projectId": sample["projects"][0]["id"],
+                     "instanceId": sample["instanceId"], "accountId": sample["account"]["id"]}
+            selected = [{"capability": group["capability"], "resourceId": group["items"][0]["id"]}
+                        for group in groups]
+            if initial:
+                api("ado/selection/save", dict(scope, revision=None, selected=selected))
+            for attempt in range(30):
+                saved = api("ado/selection", scope)
+                if saved["progress"]["state"] == "completed":
+                    break
+                time.sleep(.1)
+            assert saved["progress"]["state"] == "completed" and saved["progress"]["processed"] == 4
+            assert all(item in saved["selected"] for item in selected)
+            assert len(saved["selected"]) == len(selected)
         finally:
             if proc.poll() is None:
                 cli("stop")
             assert proc.wait(10) == 0
     assert json.loads(cli("doctor"))["database"] == "ok"
-    print(platform, "ZIP checksum, UI, SQLite, worker, stop and restart OK")
+    print(platform, "ZIP checksum, UI, SQLite, four bindings, worker completion and restart OK")

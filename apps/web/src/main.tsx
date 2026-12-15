@@ -71,7 +71,7 @@ function App() {
       <section>
         {error && <p role="alert">{error}</p>}
         {!data ? <p>{pending ? 'Connecting…' : 'Refresh to reconnect.'}</p> :
-        page === 'connections' ? <Connections request={request}/> :
+        page === 'connections' ? <Connections request={request} projects={data.projects}/> :
         page === 'system' ? <>
           <small>Instance diagnostics</small>
           <h1>System status</h1>

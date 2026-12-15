@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [交付路线](ROADMAP.md)
 
-## 0.2.0-preview.1 本机预览版操作
+## 0.2.0-preview.2 本机预览版操作
 
 当前是**本机单用户预览版**，不适合共享主机、远程访问或生产部署。ZIP 内提供应用、Node.js、SQLite、静态页面及依赖声明。校验文件供核对传输完整性，尚未提供发行签名。
 
@@ -16,23 +16,30 @@
 
 - 启动器在前台运行，默认监听 `127.0.0.1:8080`。`DYNAMICWIKI_PORT` 可指定端口；`DYNAMICWIKI_HOME` 指定持久目录，默认是 ZIP 解压目录内的 `data`。同一实例的所有命令应使用相同账户和持久目录。Linux 解压器未保留执行位时执行 `chmod +x dynamicwiki app/node`。
 - 管理员名称是显示名，不是口令。启动终端打印的私有访问链接授予当前进程的完整管理员权限，切勿转发、截图或写入共享日志。浏览器将访问值保存在当前标签会话，重启后需打开新链接。不要将回环端口代理至外网。
-- 首次创建管理员和项目后可继续添加项目，或打开 System status 查看最后一次刷新时的 API、数据库和 Worker 状态。Worker 当前只验证数据库读取和进程心跳，不执行 ADO 同步。
+- 首次创建管理员和项目后可继续添加项目，或打开 System status 查看最后一次刷新时的 API、数据库和 Worker 状态。Worker 只处理本地已选资源元数据，不连接 ADO。
 - `status` 仅适用于运行中的实例。`doctor` 也能离线检查已有的当前版本数据库。端口占用、重复启动、目录不可写及不兼容版本会中止操作。没有数据时先运行 `start`。
 - 用 `stop` 后再 `backup`，备份文件不得已存在。恢复时先设置 `DYNAMICWIKI_HOME` 指向新的空目录，使用备份文件的绝对路径执行 `restore`，然后 `start` 核对数据。备份包含管理员和项目数据，应按原库同等级保护。
 - 预览版仅支持启动时的 SQLite 版本迁移：升级已知旧版本前保留 `.bak` 快照，迁移失败回滚事务。升级演练应使用数据库副本；覆盖式升级、自动回退和系统服务注册尚未实现。
-- M2 开发分支首次启动会把 M1 数据库（schema 2）升级到 schema 3。新版 `restore` 接受 schema 2 或 3 的备份，恢复旧库后先 `start` 完成迁移。M1 程序不能打开升级后的库；如需返回 M1，请使用独立目录和原 schema 2 备份。
+- 此版本首次启动将 M1（schema 2）或 M2.3（schema 3）数据库升级到 schema 4。新版 `restore` 接受 schema 2、3、4 的备份，恢复旧库后先 `start` 完成迁移。回退请使用独立目录和对应版本的原始备份。新备份还包含来源身份、资源名称和绑定，必须妥善保管。
 
 ## Connections：离线预览与换机联调
 
 ### 准备
 
 1. 旧程序先停机备份。将新版 ZIP 解压到**新目录**，不要覆盖 M1。可直接复制 ZIP 和校验文件到新电脑；Git 仓库不含 ZIP。若从 `dev` 源码运行，更新后执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm start`。只有需要分发时才运行 `pnpm run package`。
-2. 全新试用不需要迁移本地数据。若要带上 M1 项目，先在新目录按上节恢复旧备份再启动。`System status` 中确认版本为 `0.2.0-preview.1`。
-3. 用启动终端中的私有链接进入，完成本机管理员设置。左侧 `Connections` 与本地 `Projects` 不同：本阶段只预览上游项目，不要求先建立本地绑定。只使用本人有权访问的组织和获准的测试账户。
+2. 全新试用不需要迁移本地数据。若要带上旧项目，先在新目录按上节恢复旧备份再启动。`System status` 中确认版本为 `0.2.0-preview.2`。
+3. 用启动终端中的私有链接进入，完成本机管理员设置。没有本地项目时仅可预览；要保存绑定，先在 `Projects` 中创建本地项目。只使用本人有权访问的组织和获准的测试账户。
 
 ### 无需 ADO 的本机体验
 
 `Connections → Offline sample → Load sample → Discover resources`。应看到 Customer Platform 示例，包含两个仓库、一个默认团队看板、一条流水线、一个 Wiki。此模式不调用 Azure；切换方式后清除示例，不会在真实连接失败时用示例代替。
+
+### 保存绑定与查看进度（示例和真实来源通用）
+
+1. 确认 `Azure DevOps project` 和 `DynamicWiki project` 两个下拉框，点击 `Discover resources`。勾选所需资源，例如 Customer API 和 Stories，点击 `Save bindings`。仅在本机保存，不修改 ADO。
+2. 保存按本地项目、来源组织、远端项目、身份和认证方式隔离。再次保存会替换该范围内**当前可见**的选择。取消勾选并保存会删除被移除项的本地名称历史；权限不明的项不展示，也不自动删除。权限或其他窗口更改导致冲突时重新发现再确认。
+3. `Bindings saved` 表示已提交选择，不代表后台处理完成。稍后点击 `Reload saved selection`，应看到 `Metadata: completed · 2/2`。这是一次重新核验，会丢弃未保存勾选；不持续轮询 ADO。进度不可核实时不显示旧计数。任务失败可在排除故障后重新保存。
+4. 重启后按原方式重新试连，选同一对项目并重新发现。确认已选项和进度恢复。切到另一项目应看不到前一项目的绑定；连接身份切换后必须重新试连。示例与真实绑定不共享。
 
 ### 方式 A：Microsoft Entra ID（推荐）
 
@@ -62,7 +69,7 @@ Linux Bash 可用 `read -rsp 'Azure DevOps PAT: ' ado_pat; echo`，然后 `DYNAM
 1. 填写组织名或 `https://dev.azure.com/组织名`，不要附加项目名。点击 `Test connection`，确认身份显示与预期一致，并比对当前账户可见的项目列表。
 2. 选择一个 ADO 项目，点击 `Discover resources`。分别核对 Repositories、Boards（仅默认团队）、Pipelines 和 Wikis。`No visible items` 与 `Unavailable` 不同；单独一组失败不覆盖其他组的成功结果。
 3. 切换项目重新发现，确认不残留上一个项目的结果。无权访问、登录过期、网络不可达、限流或切换身份时应得到错误提示。联调反馈只需提供版本、认证方式、失败步骤和脱敏提示。
-4. 当前页面只读元数据，不读取文件正文、不写回 ADO、不持久化连接或导入项目。离开页面后重新测试。尚不支持 Azure DevOps Server、任意主机或持久化后台授权。
+4. 使用上方保存步骤检查四组绑定。仅持久化范围、身份标识、凭据引用和本地元数据，不保存令牌、不读取文件正文、不写回 ADO。尚不支持 Azure DevOps Server、任意主机或持久化后台授权。
 
 参考：[Microsoft 官方 ADO 认证示例](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/rest/samples?view=azure-devops)。
 

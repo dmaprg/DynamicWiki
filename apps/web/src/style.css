@@ -51,6 +51,10 @@ form + h2 { margin: 26px 0 14px; }
 .resource-grid article > div { display: flex; align-items: center; gap: 8px; }
 .resource-grid ul { max-height: 240px; overflow: auto; padding: 0; font-weight: 400; list-style: none; margin-bottom: 0; }
 .resource-grid li { padding: 7px 0; border-top: 1px solid #e1e8f3; }
+.resource-grid label { display: flex; align-items: center; gap: 10px; font-weight: 400; }
+.resource-grid input { width: 17px; height: 17px; margin: 0; accent-color: #235aca; flex: none; }
+select + label { display: block; margin-top: 16px; }
+.actions { flex-wrap: wrap; }
 @media(max-width: 760px) {
   .shell { display: block; }
   aside { flex-direction: row; padding: 10px; flex-wrap: wrap; }

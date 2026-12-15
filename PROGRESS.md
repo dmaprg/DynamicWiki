@@ -1,8 +1,8 @@
 # DynamicWiki — 项目进度与开发交接
 
-最后更新：2026-12-15 · 开发分支 `dev` · M2 进行中 · 最近标签 `M1_Foundation` · 应用版本 `0.2.0-preview.1`（本机预览）
+最后更新：2026-12-15 · 开发分支 `dev` · M2 进行中 · 最近标签 `M2.5_Bindings_and_Jobs` · 应用版本 `0.2.0-preview.2`（本机预览）
 
-**接手结论：M2.3 已实现并通过离线验证，待换机进行真实组织联调。** 按[联调步骤](docs/DEPLOYMENT.md)核对两种认证、可见项目与四类资源。下一项 M2.4 是资源选择、绑定和可见性核验；无 ADO 环境时可以先做 M2.5。当前不保存连接，不同步实际内容。
+**接手结论：M2.4、M2.5 已通过离线验证，下一项是 M2.6 首个仓库提交导入。** 按[联调步骤](docs/DEPLOYMENT.md)在有 ADO 的设备核对两种认证、可见范围和保存绑定。当前任务只处理已选元数据，不同步实际内容。M2.6 需先确定后台只读访问授权边界，不能直接继承个人交互授权。
 
 ## 1. 五分钟了解全局
 
@@ -47,10 +47,10 @@ pnpm start
 | [工程脚本](package.json)、[工作区](pnpm-workspace.yaml)、[编译配置](tsconfig.json) | pnpm 管理应用和独立打包依赖；锁文件随代码提交。 |
 | [启动器](apps/server/src/cli.ts) | 解析目录与端口、SQLite 独占锁、启动 API 与 Worker、本机 IPC 管理、停机备份恢复。已有 `start/status/stop/doctor/version/backup/restore`。 |
 | [API](apps/server/src/api.ts)、[共享类型](apps/shared.ts) | NestJS 提供 `GET /api/overview`、`POST /api/setup`、`POST /api/projects`。当前仅本机管理员，无团队身份或上游权限验证。 |
-| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 3：管理员、项目、连接和资源绑定。`ProjectStore`、`ConnectionStore` 是内部契约。迁移按顺序追加，不能改写已有版本。 |
+| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 4：管理员、项目、连接、绑定、来源范围、名称版本和任务。迁移按顺序追加，不能改写已有版本。 |
 | [只读连接器](apps/server/src/connectors.ts) | 按能力读取绑定资源，校验页范围、区分错误并附加稳定来源身份。模拟实现仅在测试中。 |
 | [ADO 发现](apps/server/src/ado.ts)、[Connections 页面](apps/web/src/connections.tsx) | 只读试连、项目列表、默认团队看板及其他资源发现。独立离线示例；PAT 从启动环境读取，Entra 使用 Azure CLI。 |
-| [后台进程](apps/server/src/worker.ts) | 子进程只读检查项目表并发送心跳。没有任务队列、调度、断点或同步；M2 写入任务前先设计事务及并发边界。 |
+| [绑定](apps/server/src/bindings.ts)、[任务](apps/server/src/jobs.ts)、[后台进程](apps/server/src/worker.ts) | 按账号和项目核验、保存、入队；子进程发送心跳、处理本地资源名称版本，持久化断点和进度。 |
 | [Web](apps/web/src/main.tsx)、[样式](apps/web/src/style.css) | React、Vite、Lucide 和 CSS；本地向导、项目列表、新增项目、System status。完整[界面设计](docs/UI-UX-DESIGN.md)尚未落地。 |
 | [构建](scripts/build.mjs)、[打包](scripts/package.mjs)、[运行时清单](packaging/package.json) | esbuild 打包服务端，Vite 构建前端。两套运行时依赖隔离，避免覆盖开发命令的 Node。Windows 使用 `.cmd` 启动器，Linux 使用 shell。 |
 
@@ -76,8 +76,8 @@ pnpm start
 | [x] M2.2 | M2.1 | 增加连接与绑定的 SQLite 迁移、存储契约和项目范围查询；测试既有 M1 数据升级、重启和跨项目隔离。仅保存凭据引用。R03 前置。 |
 | [x] M2.3 | M2.1 | ADO Services 只读试连、身份核对、资源发现和错误提示已实现。真实组织联调另列；不代表 R03、R05 全部通过。 |
 | [ ] M2.3 验收 | 可访问 ADO 的设备 | 分别验证 Azure CLI / PAT、身份及项目、资源组权限、空列表与失败提示。不要在交接记录中保存访问链接或凭据。 |
-| [ ] M2.4 | M2.2、M2.3 | 资源选择与可见性核验。按项目绑定仓库、Board、Wiki、Pipeline；拒绝访问未选资源，测试双身份、撤权和未知权限。R03、R05。 |
-| [ ] M2.5 | M2.2 | 引入持久任务、租约、重试、检查点和进度。对象、版本、后续工作和检查点同事务提交；测试异常重启和重放。R04。 |
+| [x] M2.4 | M2.2、M2.3 | 四类绑定、项目范围核验、未选资源拒绝、身份变化、撤权与未知权限的模拟测试。R03、R05 前置，不等同于搜索权限验收。 |
+| [x] M2.5 | M2.2 | 元数据持久任务、租约、重试、检查点和进度。对象、版本、后续工作和检查点同事务提交；测试重启和重放。R04 前置。 |
 | [ ] M2.6 | M2.4、M2.5 | 首条纵向流程：选择一个仓库 → 分页导入提交 → 重启续传 → 显示覆盖范围及最近成功时间。再扩展 PR、工作项修订、Wiki、流水线定义和运行历史。R03–R05。 |
 | [ ] M2.7 | M2.6 | 先支持仅出站增量轮询，再接 Service Hooks 和补偿对账。演练重复、乱序、漏发、限流、删除与撤权；未完整扫描不能判定删除。R04、R05。 |
 
@@ -99,6 +99,8 @@ pnpm start
 **未排期：** 其他厂商连接器、部门分组、更多安装渠道、可选 Python 预测分析、代码结构与文档漂移分析、决策史、影响分析和知识缺口提示。先验证需求，不提前创建空模块。
 
 ## 5. 验证记录与复现
+
+2026-12-15，M2.4–M2.5：构建及 19/19 测试通过，含 Edge 保存和重新加载、[权限与任务故障演练](tests/bindings.test.mjs)。Windows 和 WSL Ubuntu 的 preview.2 ZIP 均通过四类选择、Worker 完成与重启恢复测试。未访问真实组织。
 
 2026-12-15，M2.3：类型检查及构建通过，含 Edge 和[模拟 ADO 响应](tests/ado.test.mjs)的 15 项测试均通过。Windows x64、WSL Ubuntu x64 两套 ZIP 通过便携测试（含离线示例发现）。未使用真实账户或访问真实组织；`release` 产物不随 Git 推送。
 

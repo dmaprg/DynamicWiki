@@ -6,9 +6,9 @@
 
 持续更新的软件项目知识库。把需求、代码、构建、部署和文档连起来，让团队既能查到“为什么这样改”，也能判断“这个改动是否已经交付”。
 
-**状态：0.2.0-preview.1 · M2.3 本机预览版。** 在 M1 基础上新增 Connections 页面，可离线预览或测试 Azure DevOps Services 只读连接，列出项目、仓库、默认团队看板、流水线和 Wiki。仅供受信任的单用户设备试用。真实组织联调待完成。以下图示是目标架构；尚未保存绑定、同步内容、提供搜索、发布 Wiki 或接入 AI。
+**状态：0.2.0-preview.2 · M2.4–M2.5 本机预览版。** 可将仓库、默认团队看板、流水线和 Wiki 绑定到本地项目，Worker 分批记录所选资源的名称版本和进度。仅供受信任的单用户设备试用，真实 Azure DevOps Services 组织联调待完成。以下图示是目标架构；尚未同步提交、工单或文档正文，尚未提供搜索、发布 Wiki 或接入 AI。
 
-**试用新页面：** 设置管理员后选择 `Connections → Offline sample → Load sample → Discover resources`。换机连接真实组织请看 [Entra ID / PAT 操作与验收](docs/DEPLOYMENT.md)。旧 ZIP 不会随 Git 更新，需使用新版 ZIP 或重新构建源码。
+**试用新页面：** 创建本地项目，选择 `Connections → Offline sample → Load sample → Discover resources`，勾选后点击 `Save bindings`。稍后点 `Reload saved selection` 检查任务完成情况。换机连接真实组织请看 [Entra ID / PAT 操作与验收](docs/DEPLOYMENT.md)。旧 ZIP 不会随 Git 更新，需使用新版 ZIP 或重新构建源码。
 
 ## 快速开始
 

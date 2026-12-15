@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { BookOpen, Columns3, GitBranch, PlayCircle, PlugZap } from 'lucide-react'
-import type { AdoAuth, AdoSession, ResourceGroup } from '../../shared'
+import type { AdoAuth, AdoSession, Project, Selection, SelectionItem } from '../../shared'
 
 const groups = {
   sourceControl: { title: 'Repositories', icon: GitBranch },
@@ -9,39 +9,50 @@ const groups = {
   documents: { title: 'Wikis', icon: BookOpen }
 }
 const methods = [
-  { id: 'demo', name: 'Offline sample', help: 'Local example only. No sign-in, network requests to Azure or saved connection.' },
+  { id: 'demo', name: 'Offline sample', help: 'Local example only. Saved sample bindings stay separate from Azure.' },
   { id: 'entra', name: 'Microsoft Entra ID', help: 'Uses Azure CLI on this computer. Run az login --allow-no-subscriptions first.' },
   { id: 'pat', name: 'Personal access token', help: 'Uses DYNAMICWIKI_ADO_PAT from the startup environment. Do not paste your token here.' }
 ] as const
 
 interface Props {
+  projects: Project[]
   request<T>(route: string, payload: object): Promise<T>
 }
 
-export function Connections({ request }: Props) {
+export function Connections({ request, projects }: Props) {
   const [auth, setAuth] = useState<AdoAuth>('demo')
   const [organization, setOrganization] = useState('')
   const [session, setSession] = useState<AdoSession>()
   const [selected, setSelected] = useState('')
-  const [resources, setResources] = useState<ResourceGroup[]>()
+  const [localProjectId, setLocalProjectId] = useState(projects[0]?.id ?? '')
+  const [result, setResult] = useState<Selection>()
+  const [checked, setChecked] = useState<SelectionItem[]>([])
+  const [saved, setSaved] = useState(false)
+  const progress = result?.progress
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   function clear() {
     setSession(undefined)
     setSelected('')
-    setResources(undefined)
+    setResult(undefined)
     setError('')
   }
-  async function load(target?: AdoSession) {
+  async function load(target?: AdoSession, save = false) {
     setBusy(true)
-    setResources(undefined)
+    setResult(undefined)
+    setSaved(false)
     setError('')
     try {
       if (target) {
-        setResources(await request<ResourceGroup[]>('ado/resources', {
-          auth, organization: target.organization, projectId: selected,
-          accountId: target.account.id, instanceId: target.instanceId
-        }))
+        const scope = { auth, organization: target.organization, projectId: selected,
+          accountId: target.account.id, instanceId: target.instanceId, localProjectId }
+        const response: Selection = localProjectId
+          ? await request<Selection>(save ? 'ado/selection/save' : 'ado/selection',
+              save ? { ...scope, revision: result?.revision, selected: checked } : scope)
+          : { groups: await request('ado/resources', scope), selected: [], revision: null, progress: null }
+        setResult(response)
+        setChecked(response.selected)
+        setSaved(save)
       } else {
         clear()
         const result = await request<AdoSession>('ado/test', { auth, organization })
@@ -57,7 +68,7 @@ export function Connections({ request }: Props) {
   return <>
     <small>Connections</small>
     <h1>Azure DevOps Services</h1>
-    <p>Check access and preview resource names. Nothing is imported or published.</p>
+    <p>Bind visible resources to a local project. Only resource metadata is stored, never published.</p>
     <form onSubmit={e => { e.preventDefault(); void load() }}>
       <div className="methods">
         {methods.map(method => <button type="button" key={method.id} disabled={busy}
@@ -83,26 +94,59 @@ export function Connections({ request }: Props) {
       {session.projects.length === 0 ? <p>No projects visible to this account.</p> : <>
         <label htmlFor="ado-project">Azure DevOps project ({session.projects.length})</label>
         <select id="ado-project" value={selected} disabled={busy}
-          onChange={e => { setSelected(e.target.value); setResources(undefined); setError('') }}>
+          onChange={e => { setSelected(e.target.value); setResult(undefined); setError('') }}>
           {session.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
+        {projects.length ? <>
+          <label htmlFor="local-project">DynamicWiki project</label>
+          <select id="local-project" value={localProjectId} disabled={busy}
+            onChange={e => { setLocalProjectId(e.target.value); setResult(undefined); setError('') }}>
+            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+        </> : <p>Preview only. Create a local project to save bindings.</p>}
         <div className="actions"><button className="primary" disabled={busy || !selected}>Discover resources</button></div>
       </>}
     </form>}
     {error && <p role="alert">{error}</p>}
     {busy && <p role="status">Loading…</p>}
-    {resources && <>
+    {result && <>
       <h2>{auth === 'demo' ? 'Sample resources' : 'Visible resources'}</h2>
       <div className="resource-grid">
-        {resources.map(group => {
+        {result.groups.map(group => {
           const { icon: Icon, title } = groups[group.capability]
           return <article key={group.capability}>
             <div><Icon/>{title}<b>{group.ok ? group.items.length : 'Unavailable'}</b></div>
             {!group.ok ? <p role="alert">{group.message}</p> : group.items.length === 0 ? <p>No visible items</p> :
-              <ul>{group.items.map(item => <li key={item.id}>{item.name}</li>)}</ul>}
+              <ul>{group.items.map(item => {
+                const matches = (entry: SelectionItem) =>
+                  entry.capability === group.capability && entry.resourceId === item.id
+                return <li key={item.id}><label>
+                  {localProjectId && <input type="checkbox" checked={checked.some(matches)}
+                    onChange={e => {
+                      setSaved(false)
+                      setChecked(e.target.checked ? [...checked, { capability: group.capability, resourceId: item.id }]
+                        : checked.filter(entry => !matches(entry)))
+                    }}/>}
+                  {item.name}
+                </label></li>
+              })}</ul>}
           </article>
         })}
       </div>
+      {localProjectId && <form onSubmit={e => { e.preventDefault(); void load(session, true) }}>
+        <strong>{checked.length} selected · {projects.find(project => project.id === localProjectId)?.name}</strong>
+        <p>Saving replaces visible bindings for this account and project pair. Unchecked resources lose their local metadata history.</p>
+        {saved && <p role="status">Bindings saved.</p>}
+        {progress && <>
+          <p>Metadata: {progress.state} · {progress.processed}/{progress.total} · {new Date(progress.updatedAt).toLocaleString()}</p>
+          {progress.error && <p role="alert">{progress.error}</p>}
+        </>}
+        {result.revision && !progress && <p>Progress hidden until all saved resources can be verified.</p>}
+        <div className="actions">
+          <button type="button" onClick={() => load(session)}>Reload saved selection</button>
+          <button className="primary" disabled={!checked.length && !result.selected.length}>Save bindings</button>
+        </div>
+      </form>}
     </>}
   </>
 }

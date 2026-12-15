@@ -8,6 +8,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Overview } from '../../shared'
 import { DuplicateProject, type ProjectStore } from './storage'
 import { discovery, DiscoveryError } from './ado'
+import { boundResource, selection } from './bindings'
 
 function nameOf(input: unknown) {
   if (!input || typeof input !== 'object' || !('name' in input) ||
@@ -20,9 +21,11 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
                             health: () => Pick<Overview, 'worker' | 'version'>, adoPat: string | undefined) {
   const owner = () => db.prepare('SELECT owner FROM settings').get()?.owner
   const ado = discovery(adoPat)
-  async function discover(action: 'test' | 'resources', body: unknown) {
+  async function discover(action: 'test' | 'resources' | 'selection' | 'save' | 'bound', body: unknown) {
     if (!owner()) throw new ConflictException('Set up the local administrator first.')
     try {
+      if (action === 'bound') return await boundResource(db, ado, body)
+      if (action === 'selection' || action === 'save') return await selection(db, ado, body, action === 'save')
       return await ado[action](body)
     } catch (error) {
       if (error instanceof DiscoveryError) throw new HttpException(error.message, error.status)
@@ -31,6 +34,21 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
   }
   @Controller('api')
   class Api {
+    @Post('ado/bound')
+    bound(@Body() body: unknown) {
+      return discover('bound', body)
+    }
+
+    @Post('ado/selection')
+    selection(@Body() body: unknown) {
+      return discover('selection', body)
+    }
+
+    @Post('ado/selection/save')
+    save(@Body() body: unknown) {
+      return discover('save', body)
+    }
+
     @Post('ado/test')
     test(@Body() body: unknown) {
       return discover('test', body)

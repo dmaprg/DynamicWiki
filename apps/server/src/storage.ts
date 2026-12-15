@@ -34,7 +34,32 @@ const migrations = [
     capability TEXT NOT NULL CHECK(capability IN ('sourceControl', 'workItems', 'pipelines', 'documents')),
     resourceId TEXT NOT NULL CHECK(length(trim(resourceId)) > 0),
     UNIQUE(projectId, connectionId, capability, resourceId)
-  ) STRICT;`
+  ) STRICT;`,
+  `CREATE TABLE adoScopes (
+    connectionId TEXT PRIMARY KEY REFERENCES connections(id),
+    organization TEXT NOT NULL, instanceId TEXT NOT NULL, accountId TEXT NOT NULL,
+    auth TEXT NOT NULL CHECK(auth IN ('demo', 'entra', 'pat')), upstreamProject TEXT NOT NULL,
+    UNIQUE(organization, instanceId, accountId, auth, upstreamProject)
+  ) STRICT;
+  ALTER TABLE resourceBindings ADD COLUMN pendingName TEXT;
+  ALTER TABLE resourceBindings ADD COLUMN currentVersion TEXT;
+  CREATE TABLE metadataVersions (
+    bindingId TEXT NOT NULL REFERENCES resourceBindings(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, name TEXT NOT NULL, observedAt INTEGER NOT NULL,
+    PRIMARY KEY(bindingId, version)
+  ) STRICT;
+  CREATE TABLE metadataJobs (
+    id TEXT PRIMARY KEY,
+    projectId TEXT NOT NULL REFERENCES projects(id),
+    connectionId TEXT NOT NULL REFERENCES adoScopes(connectionId),
+    state TEXT NOT NULL CHECK(state IN ('queued','running','retry','failed','completed')),
+    total INTEGER NOT NULL, processed INTEGER NOT NULL DEFAULT 0,
+    cursor TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+    availableAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+    lease TEXT, expiresAt INTEGER, error TEXT,
+    UNIQUE(projectId, connectionId)
+  ) STRICT;
+  CREATE INDEX runnableJobs ON metadataJobs(state, availableAt);`
 ]
 export const schema = migrations.length
 
@@ -44,7 +69,7 @@ function databaseVersion(db: DatabaseSync) {
 
 export function checkDatabase(db: DatabaseSync, restoring = false) {
   const version = databaseVersion(db)
-  if (version !== schema && !(restoring && version === 2))
+  if (version !== schema && !(restoring && (version === 2 || version === 3)))
     throw new Error(`Unsupported database schema: ${version}`)
   if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok')
     throw new Error('SQLite integrity check failed')
@@ -55,30 +80,43 @@ export function checkDatabase(db: DatabaseSync, restoring = false) {
     db.prepare('SELECT id, projectId, connectionId, capability, resourceId FROM resourceBindings LIMIT 0').all()
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Invalid database references')
   }
+  if (version >= 4) {
+    db.prepare('SELECT pendingName, currentVersion FROM resourceBindings LIMIT 0').all()
+    db.prepare('SELECT accountId, upstreamProject FROM adoScopes LIMIT 0').all()
+    db.prepare('SELECT bindingId, version FROM metadataVersions LIMIT 0').all()
+    db.prepare('SELECT lease, expiresAt, cursor, processed FROM metadataJobs LIMIT 0').all()
+  }
 }
 
 export function openDatabase(file: string) {
-  const db = new DatabaseSync(file)
+  const db = new DatabaseSync(file, { timeout: 3000 })
   const version = databaseVersion(db)
   if (version === 0 && db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get())
     throw new Error('Refusing to initialize an unrecognized database')
   if (version < 0 || version > schema) throw new Error(`Unsupported database schema: ${version}`)
   if (version < schema) {
     if (version > 0) db.prepare('VACUUM INTO ?').run(`${file}.v${version}-${Date.now()}.bak`)
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    transaction(db, () => {
       for (const migration of migrations.slice(version)) db.exec(migration)
       db.exec(`PRAGMA user_version=${schema}`)
       checkDatabase(db)
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+    })
   } else {
     checkDatabase(db)
   }
   return db
+}
+
+export function transaction<T>(db: DatabaseSync, write: () => T): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = write()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function projects(db: DatabaseSync): ProjectStore {

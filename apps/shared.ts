@@ -27,3 +27,22 @@ export interface AdoSession {
 export type ResourceGroup = {
   capability: 'sourceControl' | 'workItems' | 'pipelines' | 'documents'
 } & ({ ok: true; items: Resource[] } | { ok: false; message: string })
+
+export interface SelectionItem {
+  capability: ResourceGroup['capability']
+  resourceId: string
+}
+
+export interface Selection {
+  groups: ResourceGroup[]
+  selected: SelectionItem[]
+  revision: string | null
+  progress: {
+    state: string
+    processed: number
+    total: number
+    attempts: number
+    updatedAt: number
+    error: string | null
+  } | null
+}
