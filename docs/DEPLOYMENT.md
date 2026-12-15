@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [交付路线](ROADMAP.md)
 
-## 0.1.0 本机预览版操作
+## 0.2.0-preview.1 本机预览版操作
 
 当前是**本机单用户预览版**，不适合共享主机、远程访问或生产部署。ZIP 内提供应用、Node.js、SQLite、静态页面及依赖声明。校验文件供核对传输完整性，尚未提供发行签名。
 
@@ -22,9 +22,53 @@
 - 预览版仅支持启动时的 SQLite 版本迁移：升级已知旧版本前保留 `.bak` 快照，迁移失败回滚事务。升级演练应使用数据库副本；覆盖式升级、自动回退和系统服务注册尚未实现。
 - M2 开发分支首次启动会把 M1 数据库（schema 2）升级到 schema 3。新版 `restore` 接受 schema 2 或 3 的备份，恢复旧库后先 `start` 完成迁移。M1 程序不能打开升级后的库；如需返回 M1，请使用独立目录和原 schema 2 备份。
 
+## Connections：离线预览与换机联调
+
+### 准备
+
+1. 旧程序先停机备份。将新版 ZIP 解压到**新目录**，不要覆盖 M1。可直接复制 ZIP 和校验文件到新电脑；Git 仓库不含 ZIP。若从 `dev` 源码运行，更新后执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm start`。只有需要分发时才运行 `pnpm run package`。
+2. 全新试用不需要迁移本地数据。若要带上 M1 项目，先在新目录按上节恢复旧备份再启动。`System status` 中确认版本为 `0.2.0-preview.1`。
+3. 用启动终端中的私有链接进入，完成本机管理员设置。左侧 `Connections` 与本地 `Projects` 不同：本阶段只预览上游项目，不要求先建立本地绑定。只使用本人有权访问的组织和获准的测试账户。
+
+### 无需 ADO 的本机体验
+
+`Connections → Offline sample → Load sample → Discover resources`。应看到 Customer Platform 示例，包含两个仓库、一个默认团队看板、一条流水线、一个 Wiki。此模式不调用 Azure；切换方式后清除示例，不会在真实连接失败时用示例代替。
+
+### 方式 A：Microsoft Entra ID（推荐）
+
+在运行 DynamicWiki 的电脑上安装 Azure CLI，使用同一系统账户在终端执行 `az login --allow-no-subscriptions`，按提示登录目标组织所属租户。多租户环境可按组织要求使用 `--tenant`。新安装 CLI 后应重新打开终端再启动应用，确保 `az` 可用。网页选择 `Microsoft Entra ID`；不需要提供 PAT。登录由 Azure CLI 管理，应用不负责登出 CLI。
+
+### 方式 B：个人访问令牌（PAT）
+
+仅在公司允许时使用目标组织的短期、最小只读 PAT。项目列表需要 Project and Team (Read)，四组资源分别需要 Code (Read)、Work Items (Read)、Build (Read)、Wiki (Read) 及对应项目权限。不使用 Full access。不要把 PAT 放入组织地址、聊天、仓库或命令行参数。
+
+Windows 在解压目录打开 PowerShell，使用以下方式为本次启动提供 `DYNAMICWIKI_ADO_PAT`，在提示框中输入。源码模式把启动行替换成 `pnpm start`。
+
+```powershell
+$inputPat = Read-Host 'Azure DevOps PAT' -AsSecureString
+try {
+    $env:DYNAMICWIKI_ADO_PAT = [System.Net.NetworkCredential]::new('', $inputPat).Password
+    .\dynamicwiki.cmd start
+} finally {
+    Remove-Item Env:DYNAMICWIKI_ADO_PAT -ErrorAction SilentlyContinue
+    $inputPat.Dispose()
+}
+```
+
+Linux Bash 可用 `read -rsp 'Azure DevOps PAT: ' ado_pat; echo`，然后 `DYNAMICWIKI_ADO_PAT="$ado_pat" ./dynamicwiki start`，退出后 `unset ado_pat`。环境变量不是密钥保险库；仅限可信单用户设备。应用不把 PAT 返回网页或写入数据库，也不将其传给 Worker。更换 PAT 后重启。网页选择 `Personal access token`。
+
+### 两种方式的验收步骤
+
+1. 填写组织名或 `https://dev.azure.com/组织名`，不要附加项目名。点击 `Test connection`，确认身份显示与预期一致，并比对当前账户可见的项目列表。
+2. 选择一个 ADO 项目，点击 `Discover resources`。分别核对 Repositories、Boards（仅默认团队）、Pipelines 和 Wikis。`No visible items` 与 `Unavailable` 不同；单独一组失败不覆盖其他组的成功结果。
+3. 切换项目重新发现，确认不残留上一个项目的结果。无权访问、登录过期、网络不可达、限流或切换身份时应得到错误提示。联调反馈只需提供版本、认证方式、失败步骤和脱敏提示。
+4. 当前页面只读元数据，不读取文件正文、不写回 ADO、不持久化连接或导入项目。离开页面后重新测试。尚不支持 Azure DevOps Server、任意主机或持久化后台授权。
+
+参考：[Microsoft 官方 ADO 认证示例](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/rest/samples?view=azure-devops)。
+
 ## 目标发行契约（后续阶段）
 
-当前只规划 **Windows x64 与 Linux x64 自包含 ZIP**。其他架构、包管理器、一键安装脚本和 Docker 可在后续复用同一启动与迁移流程，不是首期安装前提。以下为目标设计，不是 0.1.0 可用命令清单。
+当前只规划 **Windows x64 与 Linux x64 自包含 ZIP**。其他架构、包管理器、一键安装脚本和 Docker 可在后续复用同一启动与迁移流程，不是首期安装前提。以下为目标设计，不是当前可用命令清单。
 
 ## 解压即启动
 

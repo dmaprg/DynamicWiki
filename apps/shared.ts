@@ -10,3 +10,20 @@ export interface Overview {
   worker: boolean
   version: string
 }
+
+export type AdoAuth = 'entra' | 'pat' | 'demo'
+export interface Resource {
+  id: string
+  name: string
+}
+
+export interface AdoSession {
+  organization: string
+  account: Resource
+  instanceId: string
+  projects: Resource[]
+}
+
+export type ResourceGroup = {
+  capability: 'sourceControl' | 'workItems' | 'pipelines' | 'documents'
+} & ({ ok: true; items: Resource[] } | { ok: false; message: string })

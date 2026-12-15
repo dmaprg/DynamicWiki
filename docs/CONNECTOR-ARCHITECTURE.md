@@ -19,7 +19,11 @@
 
 ## 契约与错误
 
-M2.1–M2.2 已提供[只读契约](../apps/server/src/connectors.ts)与[连接存储](../apps/server/src/storage.ts)，尚未实现厂商适配器。服务端应先以已授权项目 ID 和绑定 ID 调用 `ConnectionStore.resolve`，找不到时停止，不接受客户端拼装的资源范围。连接可复用，绑定在项目内按连接、能力、资源去重。`credentialRef` 只存 `ref:<名称>` 或空值，不是密钥存储；引用解析、权限核验和发现能力留给 M2.3–M2.4。
+M2.1–M2.2 已提供[只读契约](../apps/server/src/connectors.ts)与[连接存储](../apps/server/src/storage.ts)。绑定后的读取应先以已授权项目 ID 和绑定 ID 调用 `ConnectionStore.resolve`，找不到时停止，不接受客户端拼装的资源范围。连接可复用，绑定在项目内按连接、能力、资源去重。`credentialRef` 只存 `ref:<名称>` 或空值，不是密钥存储。
+
+M2.3 的 [Azure DevOps Services 发现适配器](../apps/server/src/ado.ts)只列出绑定前可见的资源。`POST /api/ado/test` 验证组织、当前身份并分页列出项目；`POST /api/ado/resources` 复查来源实例和账户 ID，再并行列出指定项目的仓库、默认团队看板、Pipeline 和 Wiki。上游只使用固定 `dev.azure.com` 的 GET，不跟随登录跳转。单次发现有超时与分页上限，不完整的列表按失败处理。示例模式独立于真实认证。
+
+本机管理员显式选择自身 Azure CLI 身份或本次启动的 PAT，凭据不写库。身份一致性检查不是团队权限模型。正式绑定、访问范围复核、持久化授权引用和撤权处理尚待实现，不能将发现结果用作后续读权限证明。
 
 `readBoundPage` 校验连接与能力，发现范围外记录时拒绝整页。来源身份由逻辑项目、提供方、来源实例、命名空间、类型与外部 ID 组成，不包含连接 ID、凭据或版本。`complete: false` 页即使没有记录也必须继续，不能推进覆盖水位。完整空页、未知覆盖时间和读取失败是不同状态。这里的范围一致性检查不能替代上游访问授权。
 

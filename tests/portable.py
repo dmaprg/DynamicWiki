@@ -38,8 +38,8 @@ with tempfile.TemporaryDirectory(prefix="DynamicWiki portable ") as root:
     def cli(*args):
         return subprocess.check_output([launcher, *args], env=env, timeout=15, text=True)
 
-    def api(route, name=None):
-        body = json.dumps({"name": name}).encode() if name else None
+    def api(route, data=None):
+        body = json.dumps(data).encode() if data else None
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/{route}", body,
             {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
@@ -71,9 +71,13 @@ with tempfile.TemporaryDirectory(prefix="DynamicWiki portable ") as root:
             key = proc.stdout.readline().strip().split("#")[1]
             assert json.loads(cli("status"))["worker"]
             if initial:
-                api("setup", "Admin")
-                project = api("projects", "Example")
+                api("setup", {"name": "Admin"})
+                project = api("projects", {"name": "Example"})
             assert api("overview")["projects"] == [project]
+            assert api("overview")["version"] == version
+            sample = api("ado/test", {"auth": "demo"})
+            groups = api("ado/resources", {"auth": "demo", "projectId": sample["projects"][0]["id"]})
+            assert len(groups) == 4 and all(group["ok"] for group in groups)
         finally:
             if proc.poll() is None:
                 cli("stop")

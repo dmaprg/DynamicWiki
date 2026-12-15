@@ -17,6 +17,7 @@ async function fixture(t) {
   const port = String(probe.address().port)
   probe.close()
   const env = { ...process.env, DYNAMICWIKI_HOME: join(dir, 'data'), DYNAMICWIKI_PORT: port }
+  delete env.DYNAMICWIKI_ADO_PAT
   const cli = resolve('dist/cli.cjs')
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 10000 })
   let child
@@ -187,6 +188,16 @@ test('first-run UI creates a local project and shows worker state', { skip: !pro
     await page.getByText('Orchid').waitFor()
     await page.getByText('System status').click()
     await page.getByText('Running').waitFor()
+    await page.getByRole('button', { name: 'Connections' }).click()
+    await page.getByText('Load sample').click()
+    await page.getByText('Discover resources').click()
+    await page.getByText('Customer API', { exact: true }).waitFor()
+    await page.getByText('Customer Platform Wiki').waitFor()
+    await page.getByText('Personal access token').click()
+    assert.equal(await page.getByText('Sample resources').count(), 0)
+    await page.getByLabel('Organization name or URL').fill('example')
+    await page.getByText('Test connection').click()
+    assert.match(await page.getByRole('alert').innerText(), /Set DYNAMICWIKI_ADO_PAT/)
   } finally {
     await browser.close()
   }

@@ -83,6 +83,8 @@ async function main() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid DYNAMICWIKI_PORT')
   const db = openDatabase(file)
   const key = randomBytes(32).toString('hex')
+  const adoPat = process.env.DYNAMICWIKI_ADO_PAT
+  delete process.env.DYNAMICWIKI_ADO_PAT
   const worker = fork(join(__dirname, 'worker.cjs'), [file])
   let lastBeat = 0
   let stopping = false
@@ -97,7 +99,7 @@ async function main() {
     throw new Error('Worker startup timeout')
   })])
   const health = () => ({ version, worker: Date.now() - lastBeat < 7000 })
-  const app = await serve(db, projects(db), port, key, health)
+  const app = await serve(db, projects(db), port, key, health, adoPat)
   const ipc = createServer(socket => {
     socket.setTimeout(5000, () => socket.destroy())
     socket.on('error', e => console.error(e.message))

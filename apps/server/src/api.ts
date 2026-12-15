@@ -1,5 +1,5 @@
 import 'reflect-metadata'
-import { BadRequestException, Body, ConflictException, Controller, Get, Module, Post } from '@nestjs/common'
+import { BadRequestException, Body, ConflictException, Controller, Get, HttpException, Module, Post } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express'
 import { join } from 'node:path'
@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Overview } from '../../shared'
 import { DuplicateProject, type ProjectStore } from './storage'
+import { discovery, DiscoveryError } from './ado'
 
 function nameOf(input: unknown) {
   if (!input || typeof input !== 'object' || !('name' in input) ||
@@ -16,10 +17,30 @@ function nameOf(input: unknown) {
 }
 
 export async function serve(db: DatabaseSync, store: ProjectStore, port: number, key: string,
-                            health: () => Pick<Overview, 'worker' | 'version'>) {
+                            health: () => Pick<Overview, 'worker' | 'version'>, adoPat: string | undefined) {
   const owner = () => db.prepare('SELECT owner FROM settings').get()?.owner
+  const ado = discovery(adoPat)
+  async function discover(action: 'test' | 'resources', body: unknown) {
+    if (!owner()) throw new ConflictException('Set up the local administrator first.')
+    try {
+      return await ado[action](body)
+    } catch (error) {
+      if (error instanceof DiscoveryError) throw new HttpException(error.message, error.status)
+      throw error
+    }
+  }
   @Controller('api')
   class Api {
+    @Post('ado/test')
+    test(@Body() body: unknown) {
+      return discover('test', body)
+    }
+
+    @Post('ado/resources')
+    resources(@Body() body: unknown) {
+      return discover('resources', body)
+    }
+
     @Get('overview')
     overview(): Overview {
       const user = owner()

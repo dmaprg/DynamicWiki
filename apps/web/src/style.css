@@ -41,6 +41,16 @@ form p, time { font-size: 14px; }
 article svg { color: #245bcc; }
 time, b { margin-left: auto; color: #526480; white-space: nowrap; font-weight: 500; }
 [role=alert] { background: #ffe7e5; color: #922031; padding: 15px; border-radius: 8px; }
+.methods { display: flex; flex-wrap: wrap; gap: 6px; }
+.methods button[aria-pressed=true] { color: #174898; background: #e6efff; }
+.methods + p { margin: 14px 0 20px; }
+select { width: 100%; margin-top: 8px; padding: 10px; border: 1px solid #bcc9dc; border-radius: 8px; color: inherit; background: white; font: inherit; }
+form + h2 { margin: 26px 0 14px; }
+.resource-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,340px),1fr)); gap: 12px; }
+.resource-grid article { display: block; margin: 0; min-width: 0; }
+.resource-grid article > div { display: flex; align-items: center; gap: 8px; }
+.resource-grid ul { max-height: 240px; overflow: auto; padding: 0; font-weight: 400; list-style: none; margin-bottom: 0; }
+.resource-grid li { padding: 7px 0; border-top: 1px solid #e1e8f3; }
 @media(max-width: 760px) {
   .shell { display: block; }
   aside { flex-direction: row; padding: 10px; flex-wrap: wrap; }

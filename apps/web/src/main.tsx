@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Check, Database, Folder, FolderPlus, Layers, LayoutGrid,
+import { Activity, ArrowRight, Cable, Check, Database, Folder, FolderPlus, Layers, LayoutGrid,
   Monitor, RefreshCw, Server, UserRound } from 'lucide-react'
 import type { Overview } from '../../shared'
+import { Connections } from './connections'
 import './style.css'
 
 if (location.hash) {
@@ -10,11 +11,11 @@ if (location.hash) {
   history.replaceState(null, '', location.pathname)
 }
 
-async function request(route: string, name?: string) {
+async function request(route: string, payload?: object) {
   const response = await fetch(`/api/${route}`, {
-    method: name === undefined ? 'GET' : 'POST',
+    method: payload === undefined ? 'GET' : 'POST',
     headers: { Authorization: `Bearer ${sessionStorage.getItem('access')}`, 'Content-Type': 'application/json' },
-    body: name === undefined ? null : JSON.stringify({ name })
+    body: payload === undefined ? null : JSON.stringify(payload)
   })
   const data = await response.json()
   if (!response.ok) throw new Error(data.message || `Request failed (${response.status})`)
@@ -23,7 +24,7 @@ async function request(route: string, name?: string) {
 
 function App() {
   const [data, setData] = useState<Overview>()
-  const [page, setPage] = useState<'projects' | 'system' | 'create'>('projects')
+  const [page, setPage] = useState<'projects' | 'system' | 'create' | 'connections'>('projects')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [name, setName] = useState('')
@@ -39,7 +40,7 @@ function App() {
     setError('')
     try {
       if (save) {
-        await request(setup ? 'setup' : 'projects', name.trim())
+        await request(setup ? 'setup' : 'projects', { name: name.trim() })
         navigate('projects')
       }
       setData(await request('overview'))
@@ -55,18 +56,22 @@ function App() {
     <aside>
       <strong className="brand"><Layers size={28}/>DynamicWiki</strong>
       <small>Local instance</small>
-      <button className={page !== 'system' ? 'active' : ''} disabled={pending}
+      <button className={page === 'projects' || page === 'create' ? 'active' : ''} disabled={pending}
         onClick={() => navigate('projects')}><LayoutGrid/> Projects</button>
+      <button className={page === 'connections' ? 'active' : ''} disabled={pending || setup}
+        onClick={() => navigate('connections')}><Cable/> Connections</button>
       <button className={page === 'system' ? 'active' : ''} disabled={pending || !data}
         onClick={() => navigate('system')}><Activity/> System status</button>
       <div className="identity"><UserRound/>{data?.owner ?? 'Local administrator'}</div>
     </aside>
     <main>
-      <header><span>DynamicWiki &nbsp; / &nbsp; {page === 'system' ? 'System' : 'Projects'}</span>
-        <button onClick={() => refresh()} disabled={pending}><RefreshCw/>Refresh</button></header>
+      <header><span>DynamicWiki &nbsp; / &nbsp; {page === 'system' ? 'System' : page === 'connections' ? 'Connections' : 'Projects'}</span>
+        {page === 'connections' && data ? <span>Read-only preview</span> :
+          <button onClick={() => refresh()} disabled={pending}><RefreshCw/>Refresh</button>}</header>
       <section>
         {error && <p role="alert">{error}</p>}
         {!data ? <p>{pending ? 'Connecting…' : 'Refresh to reconnect.'}</p> :
+        page === 'connections' ? <Connections request={request}/> :
         page === 'system' ? <>
           <small>Instance diagnostics</small>
           <h1>System status</h1>
