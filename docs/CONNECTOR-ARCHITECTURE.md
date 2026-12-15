@@ -1,0 +1,44 @@
+# 连接器与同步设计
+
+[返回首页](../README.md) · [领域模型](DOMAIN-MODEL.md)
+
+## 按能力组合
+
+连接器声明可用能力及其限制；项目绑定选择能力、资源和方向。连接器负责调用厂商 API、分页、字段映射、错误分类及来源链接。领域层不识别厂商 SDK 类型。
+
+| 能力 | ADO 首个实现 | 后续可替换来源举例 |
+| --- | --- | --- |
+| SourceControl | Azure Repos：仓库、提交、分支、PR、文件变化 | GitHub、GitLab、Bitbucket |
+| WorkItems | Boards：工作项、修订、评论、迭代、链接 | Jira、GitHub Issues |
+| Pipelines | 定义与 YAML 版本、运行、阶段、制品和可得的部署记录 | Jenkins、GitHub Actions |
+| Documents | Wiki 页面、版本、仓库 Markdown | Confluence、其他 Git 文档 |
+| Publisher | 指定 Wiki 的受管页面 | Confluence 等受控发布目标 |
+| Events / Access | Service Hooks、资源可见性核验 | 各平台事件和权限接口 |
+
+后续来源是扩展示例，不是兼容性承诺。首个验证对象是 Azure DevOps Services；Server 的版本、认证、扩展及事件差异单独验证。缺少某项能力不阻断其他数据流。
+
+## 契约与错误
+
+读取请求带项目绑定、分区、页游标和增量边界。结果包含规范化记录、来源版本、下一页、是否完整以及覆盖时间。分页游标不等于已完成的全局水位。事件只提示“哪项可能变化”，必要时重新读取权威资源。
+
+| 结果 | 调度行为 |
+| --- | --- |
+| 成功或完整空页 | 按来源分页语义提交检查点；完整空页与读取失败分开 |
+| 限流或临时不可用 | 尊重服务端重试提示，退避并限制并发；超过上限保留失败任务以供重放 |
+| 未授权或权限不足 | 暂停对应范围，立即限制相关数据可见性，提示管理员处理 |
+| 不支持、版本不兼容 | 在能力清单和界面标明原因，不生成虚假零值 |
+| 找不到对象 | 区分删除、范围变化和不可见；仅在确认删除后写入删除标记 |
+
+## 同步生命周期
+
+1. **发现与选择**：列举允许资源，记录明确选中的范围、历史窗口和状态映射。默认只读，发布独立授权。
+2. **全量导入**：开始时记录来源边界；可用时先登记事件。分页提交，完成后从起始边界重放变化，避免扫描期间漏项。
+3. **增量更新**：按事件定位资源，同一事件重复到达不重复生成版本；无外部回调入口时按资源流增量轮询。ZIP 本机模式不要求开通公网入口。
+4. **补偿对账**：对时间游标保留重叠窗口，以稳定 ID 和版本去重。对不提供可靠增量的定义或页面做周期清单核对。只在完整、同范围、同权限的扫描后处理消失对象。
+5. **反向发布**：只操作受管页面。记录目标标识、生成摘要和远端版本；匹配自身写入时不再次安排相同生成任务，不忽略其后的人工编辑。
+
+## 跨来源契约测试
+
+用模拟 Git 和模拟 Board 建立独立连接。工作项 `CRM-42` 与两个仓库中的同名分支只在项目允许的映射范围内关联。替换 Board 实现后，同一查询和图表不改业务代码。再停用 Board，Git 仍能同步，界面标明工作项覆盖不全。
+
+官方参考：[ADO REST API](https://learn.microsoft.com/en-us/rest/api/azure/devops/) · [Service Hooks 事件](https://learn.microsoft.com/en-us/azure/devops/service-hooks/events?view=azure-devops) · [Wiki 页面写入与版本条件](https://learn.microsoft.com/en-us/rest/api/azure/devops/wiki/pages/create-or-update?view=azure-devops-rest-7.1) · [扩展 Hub](https://learn.microsoft.com/en-us/azure/devops/extend/develop/add-hub?view=azure-devops)。
