@@ -37,7 +37,7 @@ function offline(action: string) {
   const source = action === 'restore' ? resolve(input!) : file
   const db = new DatabaseSync(source, { readOnly: true })
   try {
-    checkDatabase(db)
+    checkDatabase(db, action === 'restore')
     if (action === 'doctor') {
       console.log(JSON.stringify({ version, home, database: 'ok', schema, worker: 'stopped' }))
       return

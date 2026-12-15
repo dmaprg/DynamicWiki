@@ -8,6 +8,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
 import { chromium } from 'playwright-core'
+import { connections, openDatabase } from '../apps/server/src/storage.ts'
 
 async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'dynamicwiki test-'))
@@ -112,6 +113,64 @@ test('upgrade preserves owner and captures the previous schema before migration'
   const backup = new DatabaseSync(join(dir, readdirSync(dir).find(name => name.endsWith('.bak'))), { readOnly: true })
   assert.equal(backup.prepare('PRAGMA user_version').get().user_version, 1)
   backup.close()
+})
+
+test('restore an M1 snapshot, migrate and resolve shared connections by project after restart', async t => {
+  const { env, dir, run, start, stop } = await fixture(t)
+  const snapshot = join(dir, 'm1.db')
+  const old = new DatabaseSync(snapshot)
+  old.exec(`CREATE TABLE settings (id INTEGER PRIMARY KEY, owner TEXT NOT NULL) STRICT;
+    CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, createdAt TEXT NOT NULL) STRICT;
+    INSERT INTO settings VALUES (1, 'Admin');
+    INSERT INTO projects VALUES ('a','Alpha','2026-12-01'), ('b','Beta','2026-12-02');
+    PRAGMA user_version=2;`)
+  old.close()
+  const result = run('restore', snapshot)
+  assert.equal(result.status, 0, result.stderr)
+  const state = await (await api(await start(), 'overview')).json()
+  assert.deepEqual(state.projects.map(project => project.name), ['Beta', 'Alpha'])
+  await stop()
+  const file = join(env.DYNAMICWIKI_HOME, 'dynamicwiki.db')
+  const db = openDatabase(file)
+  const store = connections(db)
+  const connection = store.create({
+    provider: 'ado', instanceId: 'sample', endpoint: 'https://example.invalid', credentialRef: 'ref:sample'
+  })
+  const scope = { projectId: 'a', connectionId: connection.id, capability: 'sourceControl', resourceId: 'repo' }
+  const first = store.bind(scope)
+  const second = store.bind({ ...scope, projectId: 'b' })
+  assert.throws(() => store.bind(scope), /UNIQUE/)
+  assert.throws(() => store.bind({ ...scope, connectionId: 'missing' }), /FOREIGN KEY/)
+  assert.throws(() => store.bind({ ...scope, projectId: 'missing' }), /FOREIGN KEY/)
+  db.close()
+
+  const reopened = openDatabase(file)
+  try {
+    const saved = connections(reopened)
+    assert.deepEqual(saved.listBindings('a'), [first])
+    assert.deepEqual(saved.listBindings('b'), [second])
+    assert.deepEqual(saved.resolve('a', first.id), { binding: first, connection })
+    assert.equal(saved.resolve('b', first.id), null)
+    assert.equal(saved.resolve('a', second.id), null)
+  } finally {
+    reopened.close()
+  }
+})
+
+test('connection storage rejects inline authentication and persists only reference fields', () => {
+  const db = openDatabase(':memory:')
+  try {
+    const store = connections(db)
+    const config = { provider: 'mock', instanceId: 'sample', endpoint: 'https://example.invalid/', credentialRef: null }
+    for (const endpoint of ['https://username@example.invalid/', 'https://example.invalid/?key=sample'])
+      assert.throws(() => store.create({ ...config, endpoint }), /service URL/)
+    assert.throws(() => store.create({ ...config, credentialRef: 'inline' }), /credential reference/)
+    const record = store.create({ ...config, extra: 'discard' })
+    assert.deepEqual(record, { ...config, id: record.id })
+    assert.deepEqual(db.prepare('SELECT * FROM connections').all().map(row => ({ ...row })), [record])
+  } finally {
+    db.close()
+  }
 })
 
 test('first-run UI creates a local project and shows worker state', { skip: !process.env.DW_BROWSER }, async t => {

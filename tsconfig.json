@@ -10,6 +10,7 @@
     // See also https://aka.ms/tsconfig/module
     "module": "esnext",
     "moduleResolution": "bundler",
+    "rewriteRelativeImportExtensions": true,
     "target": "esnext",
     "types": ["node", "vite/client"],
     // For nodejs:

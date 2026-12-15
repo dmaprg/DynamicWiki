@@ -1,8 +1,8 @@
 # DynamicWiki — 项目进度与开发交接
 
-最后更新：2026-12-15 · 开发分支 `dev` · 当前里程碑 `M1_Foundation` · 应用版本 `0.1.0`（本机预览）
+最后更新：2026-12-15 · 开发分支 `dev` · M2 进行中 · 最近标签 `M1_Foundation` · 应用版本 `0.1.0`（本机预览）
 
-**接手结论：M1 有可运行的本地版本，下一项是 M2.1 只读连接器契约。** 新成员无需历史对话即可开始。当前系统能创建和保存本地项目，但没有读取任何 Azure DevOps 数据。不要把设计图、候选依赖或 Worker 心跳当作已实现的业务功能。
+**接手结论：M2.1、M2.2 已完成，下一项是 M2.3 只读授权方案和连接发现。** 目前仅有内部连接器与存储接口，尚无连接配置页面、真实 ADO 请求或后台同步。先用本地样例；若授权方案尚未确定，可并行推进 M2.5。
 
 ## 1. 五分钟了解全局
 
@@ -40,14 +40,15 @@ pnpm start
 - 默认回环端口 8080，`DYNAMICWIKI_PORT` 可改。开发数据默认位于 `.dynamicwiki`，ZIP 默认位于解压目录的 `data`，可用 `DYNAMICWIKI_HOME` 指定同一绝对路径。Git 克隆不带本地数据。换机需先停机备份，恢复到空目录，见[部署手册](docs/DEPLOYMENT.md)。
 - `pnpm run package` 在 `release` 生成两个 ZIP 和校验文件。编译产物、依赖和运行数据不入库。运行发行包无需 Python、Node.js 或外部数据库。
 
-## 3. M1 实际代码地图
+## 3. 当前代码地图
 
 | 入口 | 当前行为与扩展点 |
 | --- | --- |
 | [工程脚本](package.json)、[工作区](pnpm-workspace.yaml)、[编译配置](tsconfig.json) | pnpm 管理应用和独立打包依赖；锁文件随代码提交。 |
 | [启动器](apps/server/src/cli.ts) | 解析目录与端口、SQLite 独占锁、启动 API 与 Worker、本机 IPC 管理、停机备份恢复。已有 `start/status/stop/doctor/version/backup/restore`。 |
 | [API](apps/server/src/api.ts)、[共享类型](apps/shared.ts) | NestJS 提供 `GET /api/overview`、`POST /api/setup`、`POST /api/projects`。当前仅本机管理员，无团队身份或上游权限验证。 |
-| [存储](apps/server/src/storage.ts) | `node:sqlite`，当前 schema 2：管理员设置和项目。已有 `ProjectStore`，不是完整跨库抽象。迁移按顺序追加，不能改写已有版本。 |
+| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 3：管理员、项目、连接和资源绑定。`ProjectStore`、`ConnectionStore` 是内部契约。迁移按顺序追加，不能改写已有版本。 |
+| [只读连接器](apps/server/src/connectors.ts) | 按能力读取绑定资源，校验页范围、区分错误并附加稳定来源身份。模拟实现仅在测试中。 |
 | [后台进程](apps/server/src/worker.ts) | 子进程只读检查项目表并发送心跳。没有任务队列、调度、断点或同步；M2 写入任务前先设计事务及并发边界。 |
 | [Web](apps/web/src/main.tsx)、[样式](apps/web/src/style.css) | React、Vite、Lucide 和 CSS；本地向导、项目列表、新增项目、System status。完整[界面设计](docs/UI-UX-DESIGN.md)尚未落地。 |
 | [构建](scripts/build.mjs)、[打包](scripts/package.mjs)、[运行时清单](packaging/package.json) | esbuild 打包服务端，Vite 构建前端。两套运行时依赖隔离，避免覆盖开发命令的 Node。Windows 使用 `.cmd` 启动器，Linux 使用 shell。 |
@@ -70,8 +71,8 @@ pnpm start
 
 | 状态 / ID | 前置 | 任务与完成证据 |
 | --- | --- | --- |
-| [ ] M2.1 | M1 | 定义连接、能力、项目资源绑定、来源标识、分页结果和错误分类。用模拟提供方验证 Git 和 Board 可独立替换，空页、未授权、不支持及限流不混淆。R03、R08 前置。 |
-| [ ] M2.2 | M2.1 | 增加连接与绑定的 SQLite 迁移、存储契约和项目范围查询；测试既有 M1 数据升级、重启和跨项目隔离。仅保存凭据引用。R03。 |
+| [x] M2.1 | M1 | 定义连接、能力、项目资源绑定、来源标识、分页结果和错误分类。用模拟提供方验证 Git 和 Board 可独立替换，空页、未授权、不支持及限流不混淆。R03、R08 前置。 |
+| [x] M2.2 | M2.1 | 增加连接与绑定的 SQLite 迁移、存储契约和项目范围查询；测试既有 M1 数据升级、重启和跨项目隔离。仅保存凭据引用。R03 前置。 |
 | [ ] M2.3 | M2.1 | 确定 ADO Services 只读授权、凭据保护和身份映射方案；实现连接测试、能力发现和错误提示。未批准真实接入前用本地样例。R03、R05。 |
 | [ ] M2.4 | M2.2、M2.3 | 资源选择与可见性核验。按项目绑定仓库、Board、Wiki、Pipeline；拒绝访问未选资源，测试双身份、撤权和未知权限。R03、R05。 |
 | [ ] M2.5 | M2.2 | 引入持久任务、租约、重试、检查点和进度。对象、版本、后续工作和检查点同事务提交；测试异常重启和重放。R04。 |
@@ -97,6 +98,8 @@ pnpm start
 
 ## 5. 验证记录与复现
 
+2026-12-15，M2.1–M2.2：指定 Edge 后运行 `pnpm test`，类型检查、构建及 11/11 用例通过。新增[模拟连接器测试](tests/connectors.test.mjs)和[旧库恢复、重启隔离与引用字段检查](tests/foundation.test.mjs)。未接入真实 ADO，未重新发布或验证双平台 ZIP；以下发行包记录仅适用于 M1。
+
 2026-12-15，M1 预览版：
 
 | 检查 | 复现方式与结果 |
@@ -107,6 +110,6 @@ pnpm start
 
 ## 6. 给下一位 AI Agent 的启动提示
 
-> 先读根目录 PROGRESS.md 和 README.md，运行 `git status -sb`、`git log -1 --oneline`。保留已有本地修改。根据任务台账选择第一项前置已完成的主线工作；本快照为 M2.1。先核对对应需求、设计和实际代码。仅实现本次任务，先用模拟数据，不要求真实凭据，不连接未授权的外部资源。优先验证失败场景和已有 M1 回归。更新本文件的状态、验证记录、阻塞和下一步，明确跳过的检查。未经要求不要推送或移动里程碑标签。
+> 先读根目录 PROGRESS.md 和 README.md，运行 `git status -sb`、`git log -1 --oneline`。保留已有本地修改。根据任务台账和顶部接手结论选择下一项工作。先核对对应需求、设计和实际代码。仅实现本次任务，先用模拟数据，不要求真实凭据，不连接未授权的外部资源。优先验证失败场景和已有 M1 回归。更新本文件的状态、验证记录、阻塞和下一步，明确跳过的检查。未经要求不要推送或移动里程碑标签。
 
 **维护规则：** 每次交接更新顶部日期、当前版本、下一项任务、相关任务行和验证记录。标明“实现但未验证”与“已验证”的区别；计划改变时同时修订相应设计及验收条件。不要把聊天记录、本机绝对路径、账号或临时链接当作项目依赖。
