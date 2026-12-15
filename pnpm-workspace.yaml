@@ -1,0 +1,8 @@
+packages:
+  - apps/*
+  - packaging
+supportedArchitectures:
+  os: [win32, linux]
+  cpu: [x64]
+onlyBuiltDependencies:
+  - esbuild

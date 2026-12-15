@@ -1,0 +1,112 @@
+# DynamicWiki — 项目进度与开发交接
+
+最后更新：2026-12-15 · 开发分支 `dev` · 当前里程碑 `M1_Foundation` · 应用版本 `0.1.0`（本机预览）
+
+**接手结论：M1 有可运行的本地版本，下一项是 M2.1 只读连接器契约。** 新成员无需历史对话即可开始。当前系统能创建和保存本地项目，但没有读取任何 Azure DevOps 数据。不要把设计图、候选依赖或 Worker 心跳当作已实现的业务功能。
+
+## 1. 五分钟了解全局
+
+DynamicWiki 把需求、PR、提交、构建、制品、部署和文档连成可核验的证据链。典型问题是“这个需求已经上线了吗？”构建成功不等于生产部署，缺少证据时必须回答“未确认”。经理用它定位瓶颈，开发和 QA 用它追溯变更；不取代 Board，也不按提交数量评价个人。
+
+| 已定方向 | 落地约束 |
+| --- | --- |
+| ADO 优先，核心不绑定平台 | 一个逻辑项目可以选择多个来源。Git、工单、流水线、文档、发布和权限分别建模，未来可组合 GitHub、Bitbucket、Jira、Confluence 等。 |
+| 原生 Wiki 与扩展并存 | Wiki 承载受管文档、报告及发布说明；独立 Web 和 ADO Extension 共用交互查询、图表与关联探索。首期只读。 |
+| 自托管；Cloud / Docker / AI Optional | 无云、无容器、无模型仍可运行核心功能。Node.js + TypeScript 为主；复杂计算按需接 Python，不增加必装服务。 |
+| 先简单部署，再扩展 | Windows / Linux x64 自包含 ZIP、统一 CLI、SQLite。企业版前必须有 PostgreSQL 和可核对的迁移工具。暂不做公司 Workspace，保留部门分组空间。 |
+| 专业、简洁、信息密集 | 独立品牌，区分未知、无权限、无数据、部分同步；展示来源与时间，可从指标下钻。 |
+| 权限和人工控制 | 本地授权与上游可见范围取交集。未经确认不覆盖人工内容。模型不是业务事实来源，未经许可不向外发送项目数据。 |
+
+**资料分工：** 本文件记录进度和下一步；[产品定义](docs/PRODUCT.md)、[设计原则](docs/DESIGN-PRINCIPLES.md)说明为什么做；[路线图](docs/ROADMAP.md)、[R01–R15 验收条件](docs/REQUIREMENTS.md)说明做到什么程度。查看[架构](docs/ARCHITECTURE.md)、[技术选型](docs/TECHNOLOGY-STACK.md)、[领域模型](docs/DOMAIN-MODEL.md)理解模块边界。目标设计与运行行为有差异时，先用测试复现，再更新相应文档。
+
+## 2. 在新机器上恢复工作
+
+使用 Git、Node.js 24 LTS（24.13 以上、低于 25）和 pnpm 10.30.3。无需全局安装 TypeScript。首次安装需访问 npm 仓库；不要跳过可选依赖，否则缺少跨平台打包运行时。
+
+```text
+git clone --branch dev https://github.com/dmaprg/DynamicWiki.git
+cd DynamicWiki
+git status -sb
+git log -1 --oneline
+pnpm install --frozen-lockfile
+pnpm test
+pnpm start
+```
+
+- 已有工作树先查看本地修改，勿覆盖。开发基于最新 `dev`；仅重现首个里程碑时用 `git switch --detach M1_Foundation`，不要在分离 HEAD 上继续正常开发。
+- Windows 若 PowerShell 禁止运行脚本，可用 `pnpm.cmd`；没有全局 pnpm 可将 `pnpm` 换为 `npx.cmd -y pnpm@10.30.3`。无需改变系统执行策略。
+- `pnpm test` 会先做类型检查和构建。单独构建用 `pnpm build`。`pnpm start` 启动**上一次构建**，源码修改后要重新构建。第二个终端在相同目录运行 `pnpm cli status`、`pnpm cli doctor`、`pnpm cli stop`。
+- 打开启动终端打印的完整私有链接，设置显示名并创建项目。显示名不是密码；链接赋予本次运行的管理员权限。不要将链接、凭据或数据库写入 Git、日志、截图或 Agent 提示词。
+- 默认回环端口 8080，`DYNAMICWIKI_PORT` 可改。开发数据默认位于 `.dynamicwiki`，ZIP 默认位于解压目录的 `data`，可用 `DYNAMICWIKI_HOME` 指定同一绝对路径。Git 克隆不带本地数据。换机需先停机备份，恢复到空目录，见[部署手册](docs/DEPLOYMENT.md)。
+- `pnpm run package` 在 `release` 生成两个 ZIP 和校验文件。编译产物、依赖和运行数据不入库。运行发行包无需 Python、Node.js 或外部数据库。
+
+## 3. M1 实际代码地图
+
+| 入口 | 当前行为与扩展点 |
+| --- | --- |
+| [工程脚本](package.json)、[工作区](pnpm-workspace.yaml)、[编译配置](tsconfig.json) | pnpm 管理应用和独立打包依赖；锁文件随代码提交。 |
+| [启动器](apps/server/src/cli.ts) | 解析目录与端口、SQLite 独占锁、启动 API 与 Worker、本机 IPC 管理、停机备份恢复。已有 `start/status/stop/doctor/version/backup/restore`。 |
+| [API](apps/server/src/api.ts)、[共享类型](apps/shared.ts) | NestJS 提供 `GET /api/overview`、`POST /api/setup`、`POST /api/projects`。当前仅本机管理员，无团队身份或上游权限验证。 |
+| [存储](apps/server/src/storage.ts) | `node:sqlite`，当前 schema 2：管理员设置和项目。已有 `ProjectStore`，不是完整跨库抽象。迁移按顺序追加，不能改写已有版本。 |
+| [后台进程](apps/server/src/worker.ts) | 子进程只读检查项目表并发送心跳。没有任务队列、调度、断点或同步；M2 写入任务前先设计事务及并发边界。 |
+| [Web](apps/web/src/main.tsx)、[样式](apps/web/src/style.css) | React、Vite、Lucide 和 CSS；本地向导、项目列表、新增项目、System status。完整[界面设计](docs/UI-UX-DESIGN.md)尚未落地。 |
+| [构建](scripts/build.mjs)、[打包](scripts/package.mjs)、[运行时清单](packaging/package.json) | esbuild 打包服务端，Vite 构建前端。两套运行时依赖隔离，避免覆盖开发命令的 Node。Windows 使用 `.cmd` 启动器，Linux 使用 shell。 |
+
+## 4. 任务台账
+
+标记：`[x]` 已有实现且通过所列验证；`[~]` 仅部分完成；`[ ]` 未开始。编号保持稳定，阶段验收以需求文档为准。
+
+### M1 — 本地基础（R01、R02）
+
+- [x] M1.1 工程、构建、启动和停止；API 与独立 Worker 可运行，重复启动和端口冲突明确失败。
+- [x] M1.2 SQLite 初始化、项目持久化、旧版快照和事务迁移、拒绝未来版本、离线备份与恢复。
+- [x] M1.3 本地管理员、首个项目向导、项目列表及状态页；浏览器流程已测。
+- [x] M1.4 Windows 与 Linux x64 ZIP、SHA-256、依赖声明、无系统 Node 路径的启动验证。
+- [~] M1.5 正式发行证据：当前只在 Windows 与 WSL Ubuntu 验证，不能等同于独立干净主机矩阵。仍需实机离线复核、签名与再分发许可审查。不是开始 M2 模拟测试的阻塞项。
+
+### M2 — ADO 只读接入（下一阶段）
+
+先读[连接器与同步设计](docs/CONNECTOR-ARCHITECTURE.md)。建议按下列依赖拆成独立可验证的提交；任务编号不是已经存在的模块。
+
+| 状态 / ID | 前置 | 任务与完成证据 |
+| --- | --- | --- |
+| [ ] M2.1 | M1 | 定义连接、能力、项目资源绑定、来源标识、分页结果和错误分类。用模拟提供方验证 Git 和 Board 可独立替换，空页、未授权、不支持及限流不混淆。R03、R08 前置。 |
+| [ ] M2.2 | M2.1 | 增加连接与绑定的 SQLite 迁移、存储契约和项目范围查询；测试既有 M1 数据升级、重启和跨项目隔离。仅保存凭据引用。R03。 |
+| [ ] M2.3 | M2.1 | 确定 ADO Services 只读授权、凭据保护和身份映射方案；实现连接测试、能力发现和错误提示。未批准真实接入前用本地样例。R03、R05。 |
+| [ ] M2.4 | M2.2、M2.3 | 资源选择与可见性核验。按项目绑定仓库、Board、Wiki、Pipeline；拒绝访问未选资源，测试双身份、撤权和未知权限。R03、R05。 |
+| [ ] M2.5 | M2.2 | 引入持久任务、租约、重试、检查点和进度。对象、版本、后续工作和检查点同事务提交；测试异常重启和重放。R04。 |
+| [ ] M2.6 | M2.4、M2.5 | 首条纵向流程：选择一个仓库 → 分页导入提交 → 重启续传 → 显示覆盖范围及最近成功时间。再扩展 PR、工作项修订、Wiki、流水线定义和运行历史。R03–R05。 |
+| [ ] M2.7 | M2.6 | 先支持仅出站增量轮询，再接 Service Hooks 和补偿对账。演练重复、乱序、漏发、限流、删除与撤权；未完整扫描不能判定删除。R04、R05。 |
+
+**待决事项与阻塞点：** 首个目标是 Azure DevOps Services；须在接入真实环境前确认可用测试项目、只读授权方式、允许采集的历史范围和网络条件。凭据不在仓库中提供。禁止用同步身份代替最终用户权限；Analytics 不支持 Area Path 隔离。未能验证权限时不展示受限数据。没有入站地址不应阻止轮询。M2 不写回 Wiki、不引入 AI。
+
+### M3–M5 与企业版
+
+- [ ] M3.1（R06）实现 FTS5 和标识精确查询。先验证中文短词、英文代码符号、混合工单号和权限过滤，再决定分词器。
+- [ ] M3.2（R07）按[知识模型](docs/KNOWLEDGE-MODEL.md)建立实体版本、关系证据、人工确认、时间轴和交付判定；覆盖缺证据、回滚和同号跨源对象。
+- [ ] M3.3（R08）用分离的 Git 与 Board 做完整契约测试，替换连接器后不改业务查询和图表。
+- [ ] M4.1（R09）实现 Sprint 范围与瓶颈、代码变化、PR 等待、构建与部署指标。按验收样例核对分母、时区、下钻和未知值。
+- [ ] M4.2（R10）受管 Wiki 发布概况、技术索引、周报和 Release Notes；核验读者权限、版本冲突、幂等与回写循环。
+- [ ] M4.3（R11）独立 Web 和 ADO Extension 复用交互视图，验证宿主、身份、窄屏、键盘、本地化及主题。
+- [ ] M5.1（R12）可选用户 API、检索问答与来源引用；验证授权、预算、模型不可用、关闭 AI 和不允许外发的场景。
+- [~] M5.2（R13）已有单库离线备份与迁移样例。待实现完整配置和文件快照、服务注册、离线应用升级、失败回退、签名与双系统恢复演练。
+- [ ] 企业版前（R14）PostgreSQL 适配器、同套存储契约测试、SQLite 迁移预检与核对、回退和容量验证。
+- [ ] 条件接入（R15）GitHub Copilot 个人订阅只走官方支持的授权路径。核实订阅、组织策略、后台使用及分发条件；不把个人订阅当通用 API 密钥，不阻塞主线。
+
+**未排期：** 其他厂商连接器、部门分组、更多安装渠道、可选 Python 预测分析、代码结构与文档漂移分析、决策史、影响分析和知识缺口提示。先验证需求，不提前创建空模块。
+
+## 5. 验证记录与复现
+
+2026-12-15，M1 预览版：
+
+| 检查 | 复现方式与结果 |
+| --- | --- |
+| 类型、构建、集成和 UI | 设置 `DW_BROWSER` 为本机 Edge 或 Chromium 可执行文件的绝对路径后执行 `pnpm test`，4/4 通过。未设置会跳过浏览器测试，不能据此宣称 UI 已验证。见[集成测试](tests/foundation.test.mjs)。 |
+| 打包 | `pnpm run package` 通过。SHA-256 只能校验文件内容，不代表发行签名。 |
+| Windows 与 Ubuntu | 在仓库根目录用相应平台 Python 3.10+ 执行 `python tests/portable.py`（Linux 通常为 `python3`）。两套 ZIP 均通过校验、解压、页面响应、Worker、写入、停止和重启验证；非 root Linux 还检查不可写目录。见[便携测试](tests/portable.py)。 |
+
+## 6. 给下一位 AI Agent 的启动提示
+
+> 先读根目录 PROGRESS.md 和 README.md，运行 `git status -sb`、`git log -1 --oneline`。保留已有本地修改。根据任务台账选择第一项前置已完成的主线工作；本快照为 M2.1。先核对对应需求、设计和实际代码。仅实现本次任务，先用模拟数据，不要求真实凭据，不连接未授权的外部资源。优先验证失败场景和已有 M1 回归。更新本文件的状态、验证记录、阻塞和下一步，明确跳过的检查。未经要求不要推送或移动里程碑标签。
+
+**维护规则：** 每次交接更新顶部日期、当前版本、下一项任务、相关任务行和验证记录。标明“实现但未验证”与“已验证”的区别；计划改变时同时修订相应设计及验收条件。不要把聊天记录、本机绝对路径、账号或临时链接当作项目依赖。

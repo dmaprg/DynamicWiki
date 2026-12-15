@@ -2,7 +2,28 @@
 
 [返回首页](../README.md) · [交付路线](ROADMAP.md)
 
-以下为发行契约，命令尚未实现。当前只规划 **Windows x64 与 Linux x64 自包含 ZIP**。其他架构、包管理器、一键安装脚本、源码构建和 Docker 可在后续复用同一启动与迁移流程，不是首期安装前提。
+## 0.1.0 本机预览版操作
+
+当前是**本机单用户预览版**，不适合共享主机、远程访问或生产部署。ZIP 内提供应用、Node.js、SQLite、静态页面及依赖声明。校验文件供核对传输完整性，尚未提供发行签名。
+
+| 操作 | Windows PowerShell | Linux |
+| --- | --- | --- |
+| 解压后启动 | `.\dynamicwiki.cmd start` | `./dynamicwiki start` |
+| 版本、状态和诊断 | `.\dynamicwiki.cmd version`、`.\dynamicwiki.cmd status`、`.\dynamicwiki.cmd doctor` | `./dynamicwiki version`、`./dynamicwiki status`、`./dynamicwiki doctor` |
+| 停止 | `.\dynamicwiki.cmd stop` | `./dynamicwiki stop` |
+| 停止后备份 | `.\dynamicwiki.cmd backup snapshot.db` | `./dynamicwiki backup snapshot.db` |
+| 恢复至新目录 | `.\dynamicwiki.cmd restore snapshot.db` | `./dynamicwiki restore snapshot.db` |
+
+- 启动器在前台运行，默认监听 `127.0.0.1:8080`。`DYNAMICWIKI_PORT` 可指定端口；`DYNAMICWIKI_HOME` 指定持久目录，默认是 ZIP 解压目录内的 `data`。同一实例的所有命令应使用相同账户和持久目录。Linux 解压器未保留执行位时执行 `chmod +x dynamicwiki app/node`。
+- 管理员名称是显示名，不是口令。启动终端打印的私有访问链接授予当前进程的完整管理员权限，切勿转发、截图或写入共享日志。浏览器将访问值保存在当前标签会话，重启后需打开新链接。不要将回环端口代理至外网。
+- 首次创建管理员和项目后可继续添加项目，或打开 System status 查看最后一次刷新时的 API、数据库和 Worker 状态。Worker 当前只验证数据库读取和进程心跳，不执行 ADO 同步。
+- `status` 仅适用于运行中的实例。`doctor` 也能离线检查已有的当前版本数据库。端口占用、重复启动、目录不可写及不兼容版本会中止操作。没有数据时先运行 `start`。
+- 用 `stop` 后再 `backup`，备份文件不得已存在。恢复时先设置 `DYNAMICWIKI_HOME` 指向新的空目录，使用备份文件的绝对路径执行 `restore`，然后 `start` 核对数据。备份包含管理员和项目数据，应按原库同等级保护。
+- 预览版仅支持启动时的 SQLite 版本迁移：升级已知旧版本前保留 `.bak` 快照，迁移失败回滚事务。快照是旧版数据库，不是当前版 `restore` 的输入。升级演练应使用数据库副本；覆盖式升级、自动回退和系统服务注册尚未实现。
+
+## 目标发行契约（后续阶段）
+
+当前只规划 **Windows x64 与 Linux x64 自包含 ZIP**。其他架构、包管理器、一键安装脚本和 Docker 可在后续复用同一启动与迁移流程，不是首期安装前提。以下为目标设计，不是 0.1.0 可用命令清单。
 
 ## 解压即启动
 

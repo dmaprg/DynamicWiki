@@ -1,0 +1,63 @@
+import 'reflect-metadata'
+import { BadRequestException, Body, ConflictException, Controller, Get, Module, Post } from '@nestjs/common'
+import { NestFactory } from '@nestjs/core'
+import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express'
+import { join } from 'node:path'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { DatabaseSync } from 'node:sqlite'
+import type { Overview } from '../../shared'
+import { DuplicateProject, type ProjectStore } from './storage'
+
+function nameOf(input: unknown) {
+  if (!input || typeof input !== 'object' || !('name' in input) ||
+      typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 80)
+    throw new BadRequestException('Enter a name of 1–80 characters.')
+  return input.name.trim()
+}
+
+export async function serve(db: DatabaseSync, store: ProjectStore, port: number, key: string,
+                            health: () => Pick<Overview, 'worker' | 'version'>) {
+  const owner = () => db.prepare('SELECT owner FROM settings').get()?.owner
+  @Controller('api')
+  class Api {
+    @Get('overview')
+    overview(): Overview {
+      const user = owner()
+      return { ...health(), owner: user ? String(user) : null, projects: store.list() }
+    }
+
+    @Post('setup')
+    setup(@Body() body: unknown) {
+      if (owner()) throw new ConflictException('Administrator already configured.')
+      db.prepare('INSERT INTO settings VALUES (1, ?)').run(nameOf(body))
+      return this.overview()
+    }
+
+    @Post('projects')
+    create(@Body() body: unknown) {
+      if (!owner()) throw new ConflictException('Set up the local administrator first.')
+      try {
+        return store.create(nameOf(body))
+      } catch (error) {
+        if (error instanceof DuplicateProject) throw new ConflictException('Project name already in use.')
+        throw error
+      }
+    }
+  }
+  @Module({ controllers: [Api] })
+  class App {}
+  const app = await NestFactory.create<NestExpressApplication>(App, new ExpressAdapter(),
+    { logger: ['error'], abortOnError: false })
+  app.use('/api', (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    res.setHeader('Cache-Control', 'no-store')
+    if (req.headers.authorization !== `Bearer ${key}`) {
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ message: 'Open the current access link from the local console.' }))
+      return
+    }
+    next()
+  })
+  app.useStaticAssets(join(__dirname, 'web'))
+  await app.listen(port, '127.0.0.1')
+  return app
+}

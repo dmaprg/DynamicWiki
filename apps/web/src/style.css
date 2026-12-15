@@ -1,0 +1,53 @@
+:root { font: 15px/1.55 "Segoe UI", system-ui, sans-serif; color: #172843; background: #f5f7fb; }
+* { box-sizing: border-box; }
+button, input { font: inherit; color: inherit; border-radius: 8px; }
+button, header, .brand, .identity, article, .steps, .toolbar, .actions { display: flex; align-items: center; gap: 12px; }
+button { background: transparent; border: none; padding: 10px 14px; font-weight: 600; cursor: pointer; }
+button:hover { background: #e5eaf4; }
+button:disabled { opacity: .6; cursor: default; }
+svg { width: 19px; flex: none; }
+:focus-visible { outline: 3px solid #609dff; outline-offset: 2px; }
+.shell { display: grid; grid-template-columns: 242px minmax(0,1fr); min-height: 100vh; }
+aside { display: flex; flex-direction: column; padding: 24px 15px; background: #101e37; color: #bccbe1; gap: 5px; min-width: 0; }
+.brand { font-size: 21px; color: white; padding-left: 12px; letter-spacing: -.7px; }
+.brand svg { color: #75dbd5; width: 30px; }
+small { font-size: 11px; text-transform: uppercase; font-weight: 700; letter-spacing: 1.7px; color: #4f6482; }
+aside small { margin: 40px 14px 10px; color: #93a8c9; }
+aside button:hover, .active { color: white; background: #253c60; }
+.active svg { color: #8ac8ff; }
+.identity { margin-top: auto; padding: 20px 12px 0; border-top: 1px solid #354560; overflow-wrap: anywhere; }
+header, .toolbar { justify-content: space-between; color: #526480; }
+header { height: 72px; padding: 0 4%; border-bottom: 1px solid #dde3ed; background: white; font-size: 14px; }
+section { width: min(90%, 850px); margin: clamp(28px,6vh,76px) auto; }
+h1 { font-size: clamp(26px,3vw,36px); line-height: 1.25; letter-spacing: -1px; margin: 10px 0; }
+h2 { font-size: 21px; margin: 0 0 24px; }
+p { color: #586d88; margin: 8px 0; }
+.hero { padding: 34px; border-radius: 16px; color: white; background: radial-gradient(circle at 93% 130%, #328f9c 0 22%, transparent 22.2% 28%, #ffffff16 28.2% 35%, transparent 35.2%), linear-gradient(115deg,#183568,#285eac); }
+.hero small { color: #9eede4; }
+.hero p { color: #ecf4ff; }
+.steps { margin: 28px auto; max-width: 440px; font-size: 14px; font-weight: 600; }
+i { display: grid; place-items: center; background: #245bcc; color: white; border-radius: 50%; width: 28px; height: 28px; font-style: normal; }
+.later { color: #415a7d; background: #e1e8f3; }
+hr { flex: 1; border: none; border-top: 1px solid #c9d4e5; }
+form, article { background: white; border: 1px solid #dfe5ef; border-radius: 12px; padding: 22px; margin: 12px 0; box-shadow: 0 3px 9px #21334d06; }
+form { padding: clamp(20px,4vw,36px); }
+label, article { font-weight: 600; overflow-wrap: anywhere; }
+input { width: 100%; margin-top: 8px; padding: 12px; border: 1px solid #bcc9dc; }
+form p, time { font-size: 14px; }
+.actions { justify-content: flex-end; margin-top: 28px; }
+.primary { color: white; background: #235aca; }
+.primary:hover { background: #194ab0; }
+.toolbar { margin: 24px 0 16px; }
+article svg { color: #245bcc; }
+time, b { margin-left: auto; color: #526480; white-space: nowrap; font-weight: 500; }
+[role=alert] { background: #ffe7e5; color: #922031; padding: 15px; border-radius: 8px; }
+@media(max-width: 760px) {
+  .shell { display: block; }
+  aside { flex-direction: row; padding: 10px; flex-wrap: wrap; }
+  .brand { width: 100%; }
+  aside small, .identity { display: none; }
+  .hero { padding: 22px; }
+  header { height: 56px; }
+  button { padding: 8px; }
+  .steps { gap: 6px; }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@dynamicwiki/runtimes",
+  "private": true,
+  "optionalDependencies": {
+    "node-linux-x64": "24.21.0",
+    "node-win-x64": "24.21.0"
+  }
+}

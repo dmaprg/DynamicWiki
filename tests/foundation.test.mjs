@@ -1,0 +1,134 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
+import { DatabaseSync } from 'node:sqlite'
+import { chromium } from 'playwright-core'
+
+async function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'dynamicwiki test-'))
+  const probe = createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const port = String(probe.address().port)
+  probe.close()
+  const env = { ...process.env, DYNAMICWIKI_HOME: join(dir, 'data'), DYNAMICWIKI_PORT: port }
+  const cli = resolve('dist/cli.cjs')
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 10000 })
+  let child
+  t.after(async () => {
+    if (child && child.exitCode === null && !child.signalCode) {
+      const done = once(child, 'exit')
+      if (run('stop').status !== 0) child.kill()
+      await done
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  async function start() {
+    child = spawn(process.execPath, [cli, 'start'], { env, timeout: 45000 })
+    let errors = ''
+    child.stderr.on('data', chunk => errors += chunk)
+    return new Promise((resolve, reject) => {
+      child.once('exit', () => reject(new Error(errors || 'Unexpected exit')))
+      child.stdout.on('data', chunk => {
+        const url = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/)
+        if (url) resolve(new URL(url[0]))
+      })
+    })
+  }
+  async function stop() {
+    const done = once(child, 'exit')
+    const result = run('stop')
+    assert.equal(result.status, 0, result.stderr)
+    await done
+  }
+  return { env, run, start, stop, dir }
+}
+
+function api(url, route, name) {
+  return fetch(new URL(`/api/${route}`, url), {
+    method: name ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${url.hash.slice(1)}`, 'content-type': 'application/json' },
+    body: name ? JSON.stringify({ name }) : null
+  })
+}
+
+test('setup, exclusive instance, restart, offline backup and restore', async t => {
+  const { start, stop, run, env, dir } = await fixture(t)
+  const url = await start()
+  assert.equal((await fetch(new URL('/api/overview', url))).status, 401)
+  assert.equal((await api(url, 'setup', 'Admin')).status, 201)
+  assert.equal((await api(url, 'setup', 'Other')).status, 409)
+  assert.equal((await api(url, 'projects', '   ')).status, 400)
+  const project = await (await api(url, 'projects', '项目 A')).json()
+  assert.equal((await api(url, 'projects', '项目 A')).status, 409)
+  assert.equal(JSON.parse(run('doctor').stdout).worker, true)
+  assert.match(run('start').stderr, /Instance is running/)
+  await stop()
+  const again = await start()
+  assert.equal((await api(url, 'overview')).status, 401)
+  assert.deepEqual((await (await api(again, 'overview')).json()).projects, [project])
+  await stop()
+  const backup = join(dir, 'snapshot.db')
+  const saved = run('backup', backup)
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.notEqual(run('restore', backup).status, 0)
+  env.DYNAMICWIKI_HOME = join(dir, 'restored')
+  assert.equal(run('restore', backup).status, 0)
+  const restored = await (await api(await start(), 'overview')).json()
+  assert.deepEqual(restored.projects, [project])
+  assert.equal(restored.owner, 'Admin')
+})
+
+test('reports port conflict and refuses a future schema', async t => {
+  const { env, run } = await fixture(t)
+  const busy = createServer().listen(Number(env.DYNAMICWIKI_PORT), '127.0.0.1')
+  await once(busy, 'listening')
+  t.after(() => busy.close())
+  const conflict = run('start')
+  assert.equal(conflict.status, 1)
+  assert.match(conflict.stderr, /EADDRINUSE/)
+  const db = new DatabaseSync(join(env.DYNAMICWIKI_HOME, 'dynamicwiki.db'))
+  db.exec('PRAGMA user_version=99')
+  db.close()
+  assert.match(run('start').stderr, /Unsupported database schema: 99/)
+})
+
+test('upgrade preserves owner and captures the previous schema before migration', async t => {
+  const { env, start, stop } = await fixture(t)
+  const dir = env.DYNAMICWIKI_HOME
+  mkdirSync(dir)
+  const db = new DatabaseSync(join(dir, 'dynamicwiki.db'))
+  db.exec(`CREATE TABLE settings (id INTEGER PRIMARY KEY, owner TEXT NOT NULL);
+           INSERT INTO settings VALUES (1, 'Original'); PRAGMA user_version=1;`)
+  db.close()
+  const state = await (await api(await start(), 'overview')).json()
+  assert.equal(state.owner, 'Original')
+  assert.deepEqual(state.projects, [])
+  await stop()
+  const backup = new DatabaseSync(join(dir, readdirSync(dir).find(name => name.endsWith('.bak'))), { readOnly: true })
+  assert.equal(backup.prepare('PRAGMA user_version').get().user_version, 1)
+  backup.close()
+})
+
+test('first-run UI creates a local project and shows worker state', { skip: !process.env.DW_BROWSER }, async t => {
+  const { start } = await fixture(t)
+  const browser = await chromium.launch({ executablePath: process.env.DW_BROWSER })
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(6000)
+    await page.goto((await start()).href)
+    await page.getByLabel('Display name').fill('Local admin')
+    await page.getByText('Continue').click()
+    await page.getByLabel('Project name').fill('Orchid')
+    await page.getByText('Create project', { exact: true }).click()
+    await page.getByText('Orchid').waitFor()
+    await page.getByText('System status').click()
+    await page.getByText('Running').waitFor()
+  } finally {
+    await browser.close()
+  }
+})
