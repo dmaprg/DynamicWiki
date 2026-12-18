@@ -8,6 +8,8 @@ const batchSize = 25
 
 export function enqueueMetadata(db: DatabaseSync, projectId: string, connectionId: string, now: number) {
   const id = randomUUID()
+  db.prepare(`DELETE FROM syncJobs WHERE id IN
+    (SELECT id FROM metadataJobs WHERE projectId=? AND connectionId=?)`).run(projectId, connectionId)
   db.prepare(`INSERT INTO metadataJobs (id, projectId, connectionId, state, total, availableAt, updatedAt)
     SELECT ?, ?, ?, CASE WHEN count(*) = 0 THEN 'completed' ELSE 'queued' END, count(*), ?, ?
     FROM resourceBindings WHERE projectId=? AND connectionId=? AND pendingName IS NOT NULL
@@ -15,6 +17,8 @@ export function enqueueMetadata(db: DatabaseSync, projectId: string, connectionI
       id=excluded.id, state=excluded.state, total=excluded.total, processed=0, cursor='', attempts=0,
       availableAt=excluded.availableAt, updatedAt=excluded.updatedAt, lease=NULL, expiresAt=NULL, error=NULL`)
     .run(id, projectId, connectionId, now, now, projectId, connectionId)
+  db.prepare(`INSERT INTO syncJobs(id,state,due) SELECT id,'disabled',? FROM metadataJobs WHERE id=? AND total>0`)
+    .run(now, id)
 }
 
 interface Claim {

@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [交付路线](ROADMAP.md)
 
-## 0.2.0-preview.2 本机预览版操作
+## 0.2.0-preview.3 本机预览版操作
 
 当前是**本机单用户预览版**，不适合共享主机、远程访问或生产部署。ZIP 内提供应用、Node.js、SQLite、静态页面及依赖声明。校验文件供核对传输完整性，尚未提供发行签名。
 
@@ -16,18 +16,18 @@
 
 - 启动器在前台运行，默认监听 `127.0.0.1:8080`。`DYNAMICWIKI_PORT` 可指定端口；`DYNAMICWIKI_HOME` 指定持久目录，默认是 ZIP 解压目录内的 `data`。同一实例的所有命令应使用相同账户和持久目录。Linux 解压器未保留执行位时执行 `chmod +x dynamicwiki app/node`。
 - 管理员名称是显示名，不是口令。启动终端打印的私有访问链接授予当前进程的完整管理员权限，切勿转发、截图或写入共享日志。浏览器将访问值保存在当前标签会话，重启后需打开新链接。不要将回环端口代理至外网。
-- 首次创建管理员和项目后可继续添加项目，或打开 System status 查看最后一次刷新时的 API、数据库和 Worker 状态。Worker 只处理本地已选资源元数据，不连接 ADO。
+- 首次创建管理员和项目后可继续添加项目，或打开 System status 查看最后一次刷新时的 API、数据库和 Worker 状态。Worker 默认只处理本地元数据和离线示例。
 - `status` 仅适用于运行中的实例。`doctor` 也能离线检查已有的当前版本数据库。端口占用、重复启动、目录不可写及不兼容版本会中止操作。没有数据时先运行 `start`。
 - 用 `stop` 后再 `backup`，备份文件不得已存在。恢复时先设置 `DYNAMICWIKI_HOME` 指向新的空目录，使用备份文件的绝对路径执行 `restore`，然后 `start` 核对数据。备份包含管理员和项目数据，应按原库同等级保护。
 - 预览版仅支持启动时的 SQLite 版本迁移：升级已知旧版本前保留 `.bak` 快照，迁移失败回滚事务。升级演练应使用数据库副本；覆盖式升级、自动回退和系统服务注册尚未实现。
-- 此版本首次启动将 M1（schema 2）或 M2.3（schema 3）数据库升级到 schema 4。新版 `restore` 接受 schema 2、3、4 的备份，恢复旧库后先 `start` 完成迁移。回退请使用独立目录和对应版本的原始备份。新备份还包含来源身份、资源名称和绑定，必须妥善保管。
+- 此版本首次启动升级到 schema 5。新版 `restore` 接受 schema 2–5 的备份，恢复旧库后先 `start` 完成迁移。回退请使用独立目录和对应版本的原始备份。备份含来源身份、资源名称、导入历史、检查点及发布映射；恢复副本时先禁用后台授权。
 
 ## Connections：离线预览与换机联调
 
 ### 准备
 
 1. 旧程序先停机备份。将新版 ZIP 解压到**新目录**，不要覆盖 M1。可直接复制 ZIP 和校验文件到新电脑；Git 仓库不含 ZIP。若从 `dev` 源码运行，更新后执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm start`。只有需要分发时才运行 `pnpm run package`。
-2. 全新试用不需要迁移本地数据。若要带上旧项目，先在新目录按上节恢复旧备份再启动。`System status` 中确认版本为 `0.2.0-preview.2`。
+2. 全新试用不需要迁移本地数据。若要带上旧项目，先在新目录按上节恢复旧备份再启动。`System status` 中确认版本为 `0.2.0-preview.3`。
 3. 用启动终端中的私有链接进入，完成本机管理员设置。没有本地项目时仅可预览；要保存绑定，先在 `Projects` 中创建本地项目。只使用本人有权访问的组织和获准的测试账户。
 
 ### 无需 ADO 的本机体验
@@ -69,7 +69,51 @@ Linux Bash 可用 `read -rsp 'Azure DevOps PAT: ' ado_pat; echo`，然后 `DYNAM
 1. 填写组织名或 `https://dev.azure.com/组织名`，不要附加项目名。点击 `Test connection`，确认身份显示与预期一致，并比对当前账户可见的项目列表。
 2. 选择一个 ADO 项目，点击 `Discover resources`。分别核对 Repositories、Boards（仅默认团队）、Pipelines 和 Wikis。`No visible items` 与 `Unavailable` 不同；单独一组失败不覆盖其他组的成功结果。
 3. 切换项目重新发现，确认不残留上一个项目的结果。无权访问、登录过期、网络不可达、限流或切换身份时应得到错误提示。联调反馈只需提供版本、认证方式、失败步骤和脱敏提示。
-4. 使用上方保存步骤检查四组绑定。仅持久化范围、身份标识、凭据引用和本地元数据，不保存令牌、不读取文件正文、不写回 ADO。尚不支持 Azure DevOps Server、任意主机或持久化后台授权。
+4. 使用上方保存步骤检查四组绑定。交互式试连不保存令牌、不读取文件正文、不写回 ADO。仅支持 Azure DevOps Services。以下后台功能独立授权。
+
+## Living Wiki
+
+**离线验证优先。** 选择 Offline sample 的四类资源，保存后点击 `Check sync status`，展开 Markdown 预览。检查完成时间、历史覆盖时间、各资源当前记录数。刷新会丢弃尚未保存的勾选。示例不会向 Azure 发送请求，也没有发布按钮。
+
+### 独立后台身份
+
+限单用户、同一可见范围的试点。生产环境、多用户、受限 Area Path、存在不同历史版本访问范围的项目均不适用。不得以后台账号扩大当前用户权限。仅在管理员核实所有选定资源（含全部可读历史）对用户和读取身份均可见后，才可声明 `uniformReadAccess`。否则保持关闭。
+
+1. 保存绑定，复制 `Living Wiki → Saved selection` 的 ID。每次重新保存均产生新 ID，旧授权不再匹配。一次只批准一组绑定。
+2. 将下列 JSON 作为启动环境变量 `DYNAMICWIKI_SYNC`，替换示例标识。`readerId` 是独立读取账号的 ADO `authenticatedUser.id`，不是显示名。由授权的凭据管理工具向进程注入该身份的 `DYNAMICWIKI_SYNC_PAT`，只授予选定项目及资源所需的只读权限。不得复用交互登录、把令牌写入 JSON、仓库、日志或命令行。
+
+```json
+{
+  "selectionId": "saved-selection-id",
+  "readerId": "reader-account-id",
+  "uniformReadAccess": true,
+  "portal": "http://127.0.0.1:8080/"
+}
+```
+
+3. 重启后匹配的任务自动执行。`Refresh sources` 手动触发；失败后排除问题再重试。移除变量并重启可停用。读取身份不得与交互身份相同。后台身份变更后应重新保存选择、重新批准。
+4. 可选：仅向有独立认证的本机转发器开放 `POST /api/ado/hook`，转发器设置 `Authorization: Bearer <独立的 DYNAMICWIKI_HOOK_KEY>`。请勿暴露管理端口或使用管理链接。保留 ADO 事件的 `id`、`eventType`、`resourceContainers.project.id` 和 `resourceContainers.collection.id`，对应来源项目和实例。通知仅提示重新读取，不导入事件正文；无通知时轮询仍运行。
+
+### 可选受管发布
+
+默认关闭。**以下配置可能写入 ADO**，仅在独立审批后使用。先建立专用 Wiki 根页；可选择同组织另一项目，不得选择来源 Wiki 或复用手工目录。核实目标所有读者均可读取全部来源后，才可在上述 JSON 内添加 `publisher`。使用独立发布身份的 `DYNAMICWIKI_PUBLISH_PAT`，仅授予目标 Wiki 所需读写权限。目标项目及 Wiki 使用实际 ID，不能使用易变的名称。
+
+```json
+{
+  "publisher": {
+    "accountId": "publisher-account-id",
+    "projectId": "destination-project-id",
+    "wikiId": "destination-wiki-id",
+    "root": "/Living Wiki",
+    "audienceApproved": true,
+    "automatic": false
+  }
+}
+```
+
+`automatic: false` 时先检查模板及目标，确认 `Refresh and publish` 后重新取数发布；`true` 时每次同步完成即核对并按需发布。`portal` 不得包含登录片段、查询或凭据；回环地址只打开读者本机。读者范围是管理员声明，不是自动 ACL 验证。权限变更时须立即停用并人工复核或下架已有发布，取消绑定不会删除远端页面。
+
+发布逐页提交，不是整批原子操作。已存在但不受本实例管理的页面、人工编辑或版本冲突会中止发布；先核对 Wiki 历史和本地预览，必要时选择新的专用根页重新审批。不会强制覆盖。任务失败期间隐藏预览。当前仅做离线模拟验证，未验证真实组织、网络转发器、限额或大项目容量。
 
 参考：[Microsoft 官方 ADO 认证示例](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/rest/samples?view=azure-devops)。
 

@@ -29,6 +29,7 @@ export function Connections({ request, projects }: Props) {
   const [checked, setChecked] = useState<SelectionItem[]>([])
   const [saved, setSaved] = useState(false)
   const progress = result?.progress
+  const sync = result?.sync
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   function clear() {
@@ -37,7 +38,9 @@ export function Connections({ request, projects }: Props) {
     setResult(undefined)
     setError('')
   }
-  async function load(target?: AdoSession, save = false) {
+  async function load(target?: AdoSession, action: 'save' | 'refresh' | 'publish' | 'selection' = 'selection') {
+    const save = action === 'save'
+    const selectionId = sync?.id
     setBusy(true)
     setResult(undefined)
     setSaved(false)
@@ -47,8 +50,8 @@ export function Connections({ request, projects }: Props) {
         const scope = { auth, organization: target.organization, projectId: selected,
           accountId: target.account.id, instanceId: target.instanceId, localProjectId }
         const response: Selection = localProjectId
-          ? await request<Selection>(save ? 'ado/selection/save' : 'ado/selection',
-              save ? { ...scope, revision: result?.revision, selected: checked } : scope)
+          ? await request<Selection>(save ? 'ado/selection/save' : `ado/${action}`,
+              save ? { ...scope, revision: result?.revision, selected: checked } : { ...scope, selectionId })
           : { groups: await request('ado/resources', scope), selected: [], revision: null, progress: null }
         setResult(response)
         setChecked(response.selected)
@@ -68,7 +71,7 @@ export function Connections({ request, projects }: Props) {
   return <>
     <small>Connections</small>
     <h1>Azure DevOps Services</h1>
-    <p>Bind visible resources to a local project. Only resource metadata is stored, never published.</p>
+    <p>Choose resources for a local project. Live imports and Wiki publication require separate administrator approval.</p>
     <form onSubmit={e => { e.preventDefault(); void load() }}>
       <div className="methods">
         {methods.map(method => <button type="button" key={method.id} disabled={busy}
@@ -133,9 +136,9 @@ export function Connections({ request, projects }: Props) {
           </article>
         })}
       </div>
-      {localProjectId && <form onSubmit={e => { e.preventDefault(); void load(session, true) }}>
+      {localProjectId && <form onSubmit={e => { e.preventDefault(); void load(session, 'save') }}>
         <strong>{checked.length} selected · {projects.find(project => project.id === localProjectId)?.name}</strong>
-        <p>Saving replaces visible bindings for this account and project pair. Unchecked resources lose their local metadata history.</p>
+        <p>Saving replaces visible bindings, resets sync approval and removes local history for unchecked resources.</p>
         {saved && <p role="status">Bindings saved.</p>}
         {progress && <>
           <p>Metadata: {progress.state} · {progress.processed}/{progress.total} · {new Date(progress.updatedAt).toLocaleString()}</p>
@@ -147,6 +150,35 @@ export function Connections({ request, projects }: Props) {
           <button className="primary" disabled={!checked.length && !result.selected.length}>Save bindings</button>
         </div>
       </form>}
+      {sync && <div className="sync">
+        <h2>Living Wiki · {sync.state}</h2>
+        <p>Saved selection: <code>{sync.id}</code></p>
+        <p>Records processed: {sync.processed} · Last successful snapshot: {sync.lastSuccess
+          ? new Date(sync.lastSuccess).toLocaleString() : 'Not yet available'}</p>
+        {sync.coveredThrough && <p>History covered through {new Date(sync.coveredThrough).toLocaleString()}</p>}
+        {sync.started && <p>Scan started {new Date(sync.started).toLocaleString()}</p>}
+        {sync.error && <p role="alert">{sync.error}</p>}
+        {sync.state === 'disabled' && auth !== 'demo' &&
+          <p>Configure the background reader for this selection and restart to enable polling.</p>}
+        {sync.publication && <p>Last publication: {sync.publication}</p>}
+        {sync.target && <p>Approved Wiki target: {sync.target}</p>}
+        <div className="actions">
+          <button onClick={() => load(session)}>Check sync status</button>
+          {sync.state !== 'disabled' && <button onClick={() => load(session, 'refresh')}>Refresh sources</button>}
+          {sync.target && sync.state === 'completed' && <button className="primary"
+            onClick={() => { if (window.confirm(`Refresh and publish to ${sync.target}?`)) void load(session, 'publish') }}>
+            Refresh and publish
+          </button>}
+        </div>
+        {sync.pages.length > 0 && <>
+          <h3>Coverage · current records</h3>
+          <ul>{sync.coverage.map((item, index) => <li key={index}>{item.name}: {item.count}</li>)}</ul>
+          <h3>Markdown preview</h3>
+          {sync.pages.map(page => <details key={page.path}>
+            <summary>{page.path}</summary><pre>{page.markdown}</pre>
+          </details>)}
+        </>}
+      </div>}
     </>}
   </>
 }

@@ -1,8 +1,8 @@
 # DynamicWiki — 项目进度与开发交接
 
-最后更新：2026-12-15 · 开发分支 `dev` · M2 进行中 · 最近标签 `M2.5_Bindings_and_Jobs` · 应用版本 `0.2.0-preview.2`（本机预览）
+最后更新：2026-12-16 · 开发分支 `dev` · M2 进行中 · 最近标签 `M2.5_Bindings_and_Jobs` · 应用版本 `0.2.0-preview.3`（本机预览）
 
-**接手结论：M2.4、M2.5 已通过离线验证，下一项是 M2.6 首个仓库提交导入。** 按[联调步骤](docs/DEPLOYMENT.md)在有 ADO 的设备核对两种认证、可见范围和保存绑定。当前任务只处理已选元数据，不同步实际内容。M2.6 需先确定后台只读访问授权边界，不能直接继承个人交互授权。
+**接手结论：M2.6–M2.8 已有离线验证的本机预览实现，不等于真实环境验收。** 下一步先用模拟来源验证大项目分页、历史范围和读者撤权策略。仅允许离线测试；未经另行授权不要连接真实 ADO、启用后台身份或写入 Wiki。见[试用说明](docs/DEPLOYMENT.md#living-wiki)。
 
 ## 1. 五分钟了解全局
 
@@ -11,7 +11,7 @@ DynamicWiki 把需求、PR、提交、构建、制品、部署和文档连成可
 | 已定方向 | 落地约束 |
 | --- | --- |
 | ADO 优先，核心不绑定平台 | 一个逻辑项目可以选择多个来源。Git、工单、流水线、文档、发布和权限分别建模，未来可组合 GitHub、Bitbucket、Jira、Confluence 等。 |
-| 原生 Wiki 与扩展并存 | Wiki 承载受管文档、报告及发布说明；独立 Web 和 ADO Extension 共用交互查询、图表与关联探索。首期只读。 |
+| 原生 Wiki 与扩展并存 | Wiki 承载受管文档、报告及发布说明；独立 Web 和 ADO Extension 共用交互查询、图表与关联探索。默认只读，M2.8 单独授权受管发布。 |
 | 自托管；Cloud / Docker / AI Optional | 无云、无容器、无模型仍可运行核心功能。Node.js + TypeScript 为主；复杂计算按需接 Python，不增加必装服务。 |
 | 先简单部署，再扩展 | Windows / Linux x64 自包含 ZIP、统一 CLI、SQLite。企业版前必须有 PostgreSQL 和可核对的迁移工具。暂不做公司 Workspace，保留部门分组空间。 |
 | 专业、简洁、信息密集 | 独立品牌，区分未知、无权限、无数据、部分同步；展示来源与时间，可从指标下钻。 |
@@ -47,7 +47,8 @@ pnpm start
 | [工程脚本](package.json)、[工作区](pnpm-workspace.yaml)、[编译配置](tsconfig.json) | pnpm 管理应用和独立打包依赖；锁文件随代码提交。 |
 | [启动器](apps/server/src/cli.ts) | 解析目录与端口、SQLite 独占锁、启动 API 与 Worker、本机 IPC 管理、停机备份恢复。已有 `start/status/stop/doctor/version/backup/restore`。 |
 | [API](apps/server/src/api.ts)、[共享类型](apps/shared.ts) | NestJS 提供 `GET /api/overview`、`POST /api/setup`、`POST /api/projects`。当前仅本机管理员，无团队身份或上游权限验证。 |
-| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 4：管理员、项目、连接、绑定、来源范围、名称版本和任务。迁移按顺序追加，不能改写已有版本。 |
+| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 5：增加导入版本、同步任务、游标、事件去重和发布映射。迁移按顺序追加，不能改写已有版本。 |
+| [导入](apps/server/src/imports.ts)、[同步](apps/server/src/sync.ts)、[模板与发布](apps/server/src/living-wiki.ts) | 按已保存选择同步，自动轮询、事件提示和手动触发；离线样例与真实身份隔离。源 Wiki 仅作链接。 |
 | [只读连接器](apps/server/src/connectors.ts) | 按能力读取绑定资源，校验页范围、区分错误并附加稳定来源身份。模拟实现仅在测试中。 |
 | [ADO 发现](apps/server/src/ado.ts)、[Connections 页面](apps/web/src/connections.tsx) | 只读试连、项目列表、默认团队看板及其他资源发现。独立离线示例；PAT 从启动环境读取，Entra 使用 Azure CLI。 |
 | [绑定](apps/server/src/bindings.ts)、[任务](apps/server/src/jobs.ts)、[后台进程](apps/server/src/worker.ts) | 按账号和项目核验、保存、入队；子进程发送心跳、处理本地资源名称版本，持久化断点和进度。 |
@@ -66,7 +67,7 @@ pnpm start
 - [x] M1.4 Windows 与 Linux x64 ZIP、SHA-256、依赖声明、无系统 Node 路径的启动验证。
 - [~] M1.5 正式发行证据：当前只在 Windows 与 WSL Ubuntu 验证，不能等同于独立干净主机矩阵。仍需实机离线复核、签名与再分发许可审查。不是开始 M2 模拟测试的阻塞项。
 
-### M2 — ADO 只读接入（下一阶段）
+### M2 — ADO 接入与 Living Wiki 预览
 
 先读[连接器与同步设计](docs/CONNECTOR-ARCHITECTURE.md)。建议按下列依赖拆成独立可验证的提交；任务编号不是已经存在的模块。
 
@@ -78,10 +79,11 @@ pnpm start
 | [ ] M2.3 验收 | 可访问 ADO 的设备 | 分别验证 Azure CLI / PAT、身份及项目、资源组权限、空列表与失败提示。不要在交接记录中保存访问链接或凭据。 |
 | [x] M2.4 | M2.2、M2.3 | 四类绑定、项目范围核验、未选资源拒绝、身份变化、撤权与未知权限的模拟测试。R03、R05 前置，不等同于搜索权限验收。 |
 | [x] M2.5 | M2.2 | 元数据持久任务、租约、重试、检查点和进度。对象、版本、后续工作和检查点同事务提交；测试重启和重放。R04 前置。 |
-| [ ] M2.6 | M2.4、M2.5 | 首条纵向流程：选择一个仓库 → 分页导入提交 → 重启续传 → 显示覆盖范围及最近成功时间。再扩展 PR、工作项修订、Wiki、流水线定义和运行历史。R03–R05。 |
-| [ ] M2.7 | M2.6 | 先支持仅出站增量轮询，再接 Service Hooks 和补偿对账。演练重复、乱序、漏发、限流、删除与撤权；未完整扫描不能判定删除。R04、R05。 |
+| [~] M2.6 | M2.4、M2.5 | 已实现提交、PR、文件路径、看板修订、Wiki 链接、流水线定义和运行历史。模拟验证跨页重启、去重及覆盖时间。待核对真实团队映射、大清单和历史窗口。 |
+| [~] M2.7 | M2.6 | 已实现重叠轮询、全量对账、事件提示去重、退避与失权暂停。缺失只移出当前覆盖，不判为删除。真实事件投递、多用户授权和确定删除仍待验收。 |
+| [~] M2.8 | M2.6、M2.7 | 已实现资源、仓库概况/结构/变化、流水线索引、看板和 Wiki 链接模板，手动及定时刷新，独立发布身份、版本保护和超时核对。读者范围仅管理员确认；自动 ACL 验证、差异界面和真实联调待完成。 |
 
-**待决事项与阻塞点：** 首个目标是 Azure DevOps Services；须在接入真实环境前确认可用测试项目、只读授权方式、允许采集的历史范围和网络条件。凭据不在仓库中提供。禁止用同步身份代替最终用户权限；Analytics 不支持 Area Path 隔离。未能验证权限时不展示受限数据。没有入站地址不应阻止轮询。M2 不写回 Wiki、不引入 AI。
+**待决事项与阻塞点：** 仅面向可信单用户设备。后台读取与受管发布使用不同的管理员配置身份，均不得借用交互身份。实际接入前需审批历史范围、受众、网络和专用目标目录。不以同步身份代替用户权限，不依赖入站地址，不引入 AI。
 
 ### M3–M5 与企业版
 
@@ -99,6 +101,8 @@ pnpm start
 **未排期：** 其他厂商连接器、部门分组、更多安装渠道、可选 Python 预测分析、代码结构与文档漂移分析、决策史、影响分析和知识缺口提示。先验证需求，不提前创建空模块。
 
 ## 5. 验证记录与复现
+
+2026-12-16，M2.6–M2.8：设置 `DW_BROWSER` 后 `pnpm test` 通过类型检查、构建、26/26 测试（含 Edge、[模拟同步与发布](tests/sync.test.mjs)）。`pnpm run package` 生成两个 x64 ZIP，校验均通过。Windows 解压后独立启动，四类示例各选一项，验证七页预览及停机。Linux 未运行，未访问真实 ADO 或发布页面。本地发行包不入库。
 
 2026-12-15，M2.4–M2.5：构建及 19/19 测试通过，含 Edge 保存和重新加载、[权限与任务故障演练](tests/bindings.test.mjs)。Windows 和 WSL Ubuntu 的 preview.2 ZIP 均通过四类选择、Worker 完成与重启恢复测试。未访问真实组织。
 

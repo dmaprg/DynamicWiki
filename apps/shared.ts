@@ -37,6 +37,7 @@ export interface Selection {
   groups: ResourceGroup[]
   selected: SelectionItem[]
   revision: string | null
+  sync?: SyncStatus
   progress: {
     state: string
     processed: number
@@ -45,4 +46,23 @@ export interface Selection {
     updatedAt: number
     error: string | null
   } | null
+}
+
+export interface WikiPreview {
+  path: string
+  markdown: string
+}
+
+export interface SyncStatus {
+  id: string
+  state: string
+  processed: number
+  lastSuccess: number | null
+  coveredThrough: number | null
+  started: number | null
+  error: string | null
+  publication: string | null
+  coverage: { name: string; count: number }[]
+  pages: WikiPreview[]
+  target: string | null
 }

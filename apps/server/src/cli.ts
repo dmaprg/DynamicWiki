@@ -8,6 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as wait } from 'node:timers/promises'
 import { serve } from './api'
 import { checkDatabase, openDatabase, projects, schema } from './storage'
+import { readConfig } from './sync-config'
+import { applyApproval } from './sync'
 
 declare const DW_VERSION: string
 const version = DW_VERSION
@@ -85,7 +87,15 @@ async function main() {
   const key = randomBytes(32).toString('hex')
   const adoPat = process.env.DYNAMICWIKI_ADO_PAT
   delete process.env.DYNAMICWIKI_ADO_PAT
-  const worker = fork(join(__dirname, 'worker.cjs'), [file])
+  const sync = readConfig()
+  if (sync && (!process.env.DYNAMICWIKI_SYNC_PAT || (sync.publisher && !process.env.DYNAMICWIKI_PUBLISH_PAT)))
+    throw new Error('Configured background identities require separate startup credentials.')
+  applyApproval(db, sync)
+  const workerEnv = { ...process.env }
+  delete workerEnv.DYNAMICWIKI_HOOK_KEY
+  delete process.env.DYNAMICWIKI_SYNC_PAT
+  delete process.env.DYNAMICWIKI_PUBLISH_PAT
+  const worker = fork(join(__dirname, 'worker.cjs'), [file], { env: workerEnv })
   let lastBeat = 0
   let stopping = false
   worker.on('message', msg => { if (msg === 'ready') lastBeat = Date.now() })

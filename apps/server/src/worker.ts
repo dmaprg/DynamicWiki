@@ -1,7 +1,15 @@
 import { DatabaseSync } from 'node:sqlite'
 import { claim, commitBatch, retry } from './jobs'
+import { processSync } from './sync'
+import { readConfig } from './sync-config'
 
 const db = new DatabaseSync(process.argv[2]!, { timeout: 3000 })
+const services = {
+  config: readConfig(), reader: process.env.DYNAMICWIKI_SYNC_PAT, writer: process.env.DYNAMICWIKI_PUBLISH_PAT
+}
+delete process.env.DYNAMICWIKI_SYNC_PAT
+delete process.env.DYNAMICWIKI_PUBLISH_PAT
+let running: Promise<boolean> | undefined
 function processNext() {
   const job = claim(db, Date.now())
   if (!job) return
@@ -17,9 +25,16 @@ function heartbeat() {
   process.send!('ready')
 }
 heartbeat()
-setInterval(processNext, 500)
-setInterval(heartbeat, 2000)
-process.on('disconnect', () => {
+const metadata = setInterval(processNext, 500)
+const beat = setInterval(heartbeat, 2000)
+const sync = setInterval(() => {
+  if (!running) running = processSync(db, services).finally(() => { running = undefined })
+}, 200)
+process.on('disconnect', async () => {
+  clearInterval(metadata)
+  clearInterval(beat)
+  clearInterval(sync)
+  await running
   db.close()
   process.exit(0)
 })

@@ -57,7 +57,7 @@ export interface SourceIdentity {
   externalId: string
 }
 
-type Page<T> = {
+export type Page<T> = {
   ok: true
   records: readonly T[]
 } & (

@@ -59,7 +59,35 @@ const migrations = [
     lease TEXT, expiresAt INTEGER, error TEXT,
     UNIQUE(projectId, connectionId)
   ) STRICT;
-  CREATE INDEX runnableJobs ON metadataJobs(state, availableAt);`
+  CREATE INDEX runnableJobs ON metadataJobs(state, availableAt);`,
+  `CREATE TABLE syncJobs (
+    id TEXT PRIMARY KEY REFERENCES metadataJobs(id) ON DELETE CASCADE,
+    state TEXT NOT NULL, due INTEGER NOT NULL, started INTEGER, checkpoint TEXT,
+    lastSuccess INTEGER, coveredThrough INTEGER, lastFull INTEGER, processed INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0, lease TEXT, expires INTEGER, error TEXT,
+    requested INTEGER NOT NULL DEFAULT 0, publish INTEGER NOT NULL DEFAULT 0,
+    publication TEXT, pageIndex INTEGER NOT NULL DEFAULT 0, approval TEXT
+  ) STRICT;
+  INSERT INTO syncJobs(id,state,due) SELECT id,'disabled',0 FROM metadataJobs WHERE total>0;
+  CREATE TABLE imports (
+    bindingId TEXT NOT NULL REFERENCES resourceBindings(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, externalId TEXT NOT NULL, version TEXT NOT NULL,
+    title TEXT NOT NULL, url TEXT NOT NULL, occurredAt TEXT, seen INTEGER NOT NULL,
+    current INTEGER NOT NULL, PRIMARY KEY(bindingId,kind,externalId,version)
+  ) STRICT;
+  CREATE INDEX currentImports ON imports(bindingId,current,kind);
+  CREATE TABLE hookEvents (
+    jobId TEXT NOT NULL REFERENCES syncJobs(id) ON DELETE CASCADE,
+    eventId TEXT NOT NULL, received INTEGER NOT NULL, PRIMARY KEY(jobId,eventId)
+  ) STRICT;
+  CREATE TABLE syncCursors (
+    jobId TEXT NOT NULL REFERENCES syncJobs(id) ON DELETE CASCADE,
+    cursor TEXT NOT NULL, PRIMARY KEY(jobId,cursor)
+  ) STRICT;
+  CREATE TABLE publications (
+    target TEXT PRIMARY KEY, owner TEXT NOT NULL, digest TEXT NOT NULL,
+    etag TEXT NOT NULL, published INTEGER NOT NULL, pending TEXT
+  ) STRICT;`
 ]
 export const schema = migrations.length
 
@@ -69,7 +97,7 @@ function databaseVersion(db: DatabaseSync) {
 
 export function checkDatabase(db: DatabaseSync, restoring = false) {
   const version = databaseVersion(db)
-  if (version !== schema && !(restoring && (version === 2 || version === 3)))
+  if (version !== schema && !(restoring && version >= 2 && version < schema))
     throw new Error(`Unsupported database schema: ${version}`)
   if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok')
     throw new Error('SQLite integrity check failed')
@@ -85,6 +113,13 @@ export function checkDatabase(db: DatabaseSync, restoring = false) {
     db.prepare('SELECT accountId, upstreamProject FROM adoScopes LIMIT 0').all()
     db.prepare('SELECT bindingId, version FROM metadataVersions LIMIT 0').all()
     db.prepare('SELECT lease, expiresAt, cursor, processed FROM metadataJobs LIMIT 0').all()
+  }
+  if (version >= 5) {
+    db.prepare('SELECT checkpoint, lastSuccess, coveredThrough, publish FROM syncJobs LIMIT 0').all()
+    db.prepare('SELECT cursor FROM syncCursors LIMIT 0').all()
+    db.prepare('SELECT bindingId, version, current FROM imports LIMIT 0').all()
+    db.prepare('SELECT eventId FROM hookEvents LIMIT 0').all()
+    db.prepare('SELECT target, digest, etag FROM publications LIMIT 0').all()
   }
 }
 

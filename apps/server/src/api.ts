@@ -9,6 +9,8 @@ import type { Overview } from '../../shared'
 import { DuplicateProject, type ProjectStore } from './storage'
 import { discovery, DiscoveryError } from './ado'
 import { boundResource, selection } from './bindings'
+import { readConfig } from './sync-config'
+import { hook } from './sync'
 
 function nameOf(input: unknown) {
   if (!input || typeof input !== 'object' || !('name' in input) ||
@@ -21,11 +23,16 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
                             health: () => Pick<Overview, 'worker' | 'version'>, adoPat: string | undefined) {
   const owner = () => db.prepare('SELECT owner FROM settings').get()?.owner
   const ado = discovery(adoPat)
-  async function discover(action: 'test' | 'resources' | 'selection' | 'save' | 'bound', body: unknown) {
+  const config = readConfig()
+  const hookKey = process.env.DYNAMICWIKI_HOOK_KEY
+  delete process.env.DYNAMICWIKI_HOOK_KEY
+  async function discover(action: 'test' | 'resources' | 'selection' | 'save' | 'bound' | 'refresh' | 'publish' | 'hook', body: unknown) {
     if (!owner()) throw new ConflictException('Set up the local administrator first.')
     try {
       if (action === 'bound') return await boundResource(db, ado, body)
-      if (action === 'selection' || action === 'save') return await selection(db, ado, body, action === 'save')
+      if (action === 'hook') return hook(db, body, config)
+      if (action === 'refresh' || action === 'publish') return await selection(db, ado, body, false, config, action)
+      if (action === 'selection' || action === 'save') return await selection(db, ado, body, action === 'save', config)
       return await ado[action](body)
     } catch (error) {
       if (error instanceof DiscoveryError) throw new HttpException(error.message, error.status)
@@ -34,6 +41,21 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
   }
   @Controller('api')
   class Api {
+    @Post('ado/hook')
+    receive(@Body() body: unknown) {
+      return discover('hook', body)
+    }
+
+    @Post('ado/refresh')
+    refresh(@Body() body: unknown) {
+      return discover('refresh', body)
+    }
+
+    @Post('ado/publish')
+    publish(@Body() body: unknown) {
+      return discover('publish', body)
+    }
+
     @Post('ado/bound')
     bound(@Body() body: unknown) {
       return discover('bound', body)
@@ -89,7 +111,8 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
     { logger: ['error'], abortOnError: false })
   app.use('/api', (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     res.setHeader('Cache-Control', 'no-store')
-    if (req.headers.authorization !== `Bearer ${key}`) {
+    const expected = req.url === '/ado/hook' ? hookKey : key
+    if (!expected || req.headers.authorization !== `Bearer ${expected}`) {
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ message: 'Open the current access link from the local console.' }))
       return

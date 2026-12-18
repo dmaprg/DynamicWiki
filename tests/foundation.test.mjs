@@ -18,6 +18,7 @@ async function fixture(t) {
   probe.close()
   const env = { ...process.env, DYNAMICWIKI_HOME: join(dir, 'data'), DYNAMICWIKI_PORT: port }
   delete env.DYNAMICWIKI_ADO_PAT
+  for (const name of ['SYNC', 'SYNC_PAT', 'PUBLISH_PAT', 'HOOK_KEY']) delete env[`DYNAMICWIKI_${name}`]
   const cli = resolve('dist/cli.cjs')
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 10000 })
   let child
@@ -205,6 +206,16 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     }
     await page.getByText(/completed.*2\/2/).waitFor()
     assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 2)
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await page.getByText('Check sync status').click()
+      await page.getByText(/Living Wiki/).waitFor()
+      if (await page.getByText('Markdown preview').count()) break
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    await page.getByText('Markdown preview').waitFor()
+    await page.locator('summary').filter({ hasText: 'Recent Changes' }).click()
+    await page.locator('pre').filter({ hasText: 'Add export filters' }).waitFor()
+    assert.equal(await page.getByText('Refresh and publish').count(), 0)
     await page.getByText('Personal access token').click()
     assert.equal(await page.getByText('Sample resources').count(), 0)
     await page.getByLabel('Organization name or URL').fill('example')

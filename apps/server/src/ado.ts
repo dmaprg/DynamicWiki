@@ -2,9 +2,11 @@ import { AzureCliCredential, CredentialUnavailableError, AuthenticationRequiredE
 import type { AdoAuth, AdoSession, Resource, ResourceGroup } from '../../shared'
 
 export class DiscoveryError extends Error {
-  constructor(message: string, status = 502) {
+  readonly retryAfterMs: number
+  constructor(message: string, status = 502, retryAfterMs = 0) {
     super(message)
     this.status = status
+    this.retryAfterMs = retryAfterMs
   }
   readonly status: number
 }
@@ -29,7 +31,7 @@ const samples: ResourceGroup[] = [
   { capability: 'documents', ok: true, items: [{ id: '5', name: 'Customer Platform Wiki' }] }
 ]
 
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
@@ -69,8 +71,11 @@ function failed(response: Response): never {
   if (status === 404) throw new DiscoveryError('Not found or not visible to this account.', 404)
   if (status === 429) {
     const delay = response.headers.get('retry-after')
-    throw new DiscoveryError(`Rate limited. ${delay && /^\d+$/.test(delay) ? `Retry in ${delay} seconds.` : 'Retry later.'}`, 429)
+    const ms = delay && /^\d+$/.test(delay) ? Number(delay) * 1000 : Date.parse(delay ?? '') - Date.now()
+    throw new DiscoveryError(`Rate limited. ${delay && /^\d+$/.test(delay) ? `Retry in ${delay} seconds.` : 'Retry later.'}`, 429,
+      Number.isFinite(ms) ? Math.max(ms, 0) : 0)
   }
+  if ([409, 412].includes(status)) throw new DiscoveryError('Remote version changed. Review before publishing.', 409)
   throw new DiscoveryError(`Azure DevOps returned HTTP ${status}.`)
 }
 
@@ -85,20 +90,27 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
   async function client(auth: 'entra' | 'pat', organization: string) {
     const authorization = await signIn(auth, pat)
     const signal = AbortSignal.timeout(30000)
-    async function get(path: string, cursor?: string) {
+    async function get(path: string, cursor?: string, write?: { content: string; etag: string | null }) {
       const url = new URL(`https://dev.azure.com/${organization}/${path}`)
       if (path !== '_apis/connectionData') url.searchParams.set('api-version', '7.1')
       if (cursor) url.searchParams.set('continuationToken', cursor)
       try {
+        const headers: Record<string, string> = {
+          Authorization: authorization, Accept: 'application/json', 'X-TFS-FedAuthRedirect': 'Suppress'
+        }
+        if (write) {
+          headers['Content-Type'] = 'application/json'
+          if (write.etag) headers['If-Match'] = write.etag
+        }
         const response = await send(url, {
           signal, redirect: 'manual',
-          headers: { Authorization: authorization, Accept: 'application/json', 'X-TFS-FedAuthRedirect': 'Suppress' }
+          headers, ...(write ? { method: 'PUT', body: JSON.stringify({ content: write.content }) } : {})
         })
         if (!response.ok) failed(response)
         if (!response.headers.get('content-type')?.toLowerCase().includes('application/json'))
           throw new DiscoveryError('Expected JSON from Azure DevOps. Check sign-in and network access.')
         const data: unknown = await response.json()
-        return { data, next: response.headers.get('x-ms-continuationtoken') }
+        return { data, next: response.headers.get('x-ms-continuationtoken'), etag: response.headers.get('etag') }
       } catch (error) {
         if (error instanceof DiscoveryError) throw error
         if (signal.aborted) throw new DiscoveryError('Azure DevOps request timed out.', 504)
@@ -130,10 +142,20 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
       throw new DiscoveryError('Could not verify the Azure DevOps identity.', 401)
     const user = data.authenticatedUser
     const account = resource({ id: user.id, name: user.providerDisplayName || user.customDisplayName || user.displayName || user.id })
-    return { list, instanceId: data.instanceId, account }
+    return { list, get, instanceId: data.instanceId, account }
   }
 
   return {
+    async background(organization: string, instanceId: string, accountId: string, allowWrite = false) {
+      const target = parseTarget({ auth: 'pat', organization })
+      const remote = await client('pat', target.organization)
+      if (remote.account.id !== accountId || remote.instanceId !== instanceId)
+        throw new DiscoveryError('Background identity or organization changed.', 403)
+      return (path: string, cursor?: string, write?: { content: string; etag: string | null }) => {
+        if (write && !allowWrite) throw new DiscoveryError('This identity is read-only.', 403)
+        return remote.get(path, cursor, write)
+      }
+    },
     async test(body: unknown): Promise<AdoSession> {
       const { auth, organization } = parseTarget(body)
       if (auth === 'demo') return demo

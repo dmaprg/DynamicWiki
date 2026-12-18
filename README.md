@@ -1,14 +1,37 @@
 # DynamicWiki
 
+[ADO Wiki 演示目录与创建脚本（9 / 19 个分区）](docs/STATIC-WIKI.md) · 独立演示工具，不启用应用内回写。
+
 **第一次了解产品：[从一页会过期的 Wiki 到项目记忆](docs/PRODUCT-VISION.md)** · 原始构想、关键讨论、使用场景和产品取舍。
 
 **接手开发从这里开始：[项目进度、任务清单与 AI 交接](PROGRESS.md)** · 包含新环境复现步骤、已验证范围、遗留问题和下一项任务。
 
 持续更新的软件项目知识库。把需求、代码、构建、部署和文档连起来，让团队既能查到“为什么这样改”，也能判断“这个改动是否已经交付”。
 
-**状态：0.2.0-preview.2 · M2.4–M2.5 本机预览版。** 可将仓库、默认团队看板、流水线和 Wiki 绑定到本地项目，Worker 分批记录所选资源的名称版本和进度。仅供受信任的单用户设备试用，真实 Azure DevOps Services 组织联调待完成。以下图示是目标架构；尚未同步提交、工单或文档正文，尚未提供搜索、发布 Wiki 或接入 AI。
+**状态：0.2.0-preview.3 · M2.6–M2.8 本机预览版。** 支持可恢复导入、增量轮询、事件通知及 Living Wiki Markdown 预览。默认不访问后台 ADO、不发布；[后台读取与受管发布](docs/DEPLOYMENT.md#living-wiki)需分别审批。仅限可信单用户设备，真实组织和多用户权限尚未验收。Wiki 原文只链接，不复制或改写。下图是目标架构，搜索和 AI 尚未实现。
 
-**试用新页面：** 创建本地项目，选择 `Connections → Offline sample → Load sample → Discover resources`，勾选后点击 `Save bindings`。稍后点 `Reload saved selection` 检查任务完成情况。换机连接真实组织请看 [Entra ID / PAT 操作与验收](docs/DEPLOYMENT.md)。旧 ZIP 不会随 Git 更新，需使用新版 ZIP 或重新构建源码。
+**离线试用：** 创建本地项目，选择 `Connections → Offline sample → Load sample → Discover resources`，勾选四类资源后点击 `Save bindings`。稍后点击 `Check sync status`，展开 `Markdown preview`；`Refresh sources` 重新同步。示例不访问 Azure。旧 ZIP 不会随 Git 更新，需重新构建源码。
+
+## 创建 ADO Wiki 演示目录
+
+默认目标：[bardydx / Devops](https://dev.azure.com/bardydx/Devops) → **Overview → Wiki**。在仓库根目录用 PowerShell 操作。
+
+1. 预览：运行 `.\scripts\New-WikiMvp.ps1` 或 `.\scripts\New-WikiFull.ps1`，确认目标和目录。预览不会访问 Azure。
+2. 登录：安装 Azure CLI，运行 `az login --allow-no-subscriptions`，使用有 Wiki 写入权限的账号。
+
+### 步骤 3：创建 MVP 版（9 个分区，36 页）
+
+```powershell
+.\scripts\New-WikiMvp.ps1 -Apply -CreateWiki
+```
+
+### 步骤 4：创建完整版（19 个分区，298 页）
+
+```powershell
+.\scripts\New-WikiFull.ps1 -Apply -CreateWiki
+```
+
+步骤 3 和 4 可独立执行，也可并存。`-Apply` 写入页面，`-CreateWiki` 允许在项目 Wiki 不存在时创建它（需要创建权限）。重新运行对应命令可将一级编号分区按 01–09 或 01–19 升序排列，不改写已有页面内容。详见[演示说明](docs/STATIC-WIKI.md)。
 
 ## 快速开始
 

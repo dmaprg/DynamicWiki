@@ -5,6 +5,8 @@ import { DiscoveryError, parseTarget, type discovery } from './ado.ts'
 import { isReadCapability } from './connectors.ts'
 import { enqueueMetadata } from './jobs.ts'
 import { connections, transaction } from './storage.ts'
+import { refresh, syncStatus } from './sync.ts'
+import type { SyncConfig } from './sync-config.ts'
 
 function key(item: SelectionItem) {
   return `${item.capability}:${item.resourceId}`
@@ -24,7 +26,7 @@ function chosen(input: unknown, visible: Map<string, string>) {
 }
 
 export async function selection(db: DatabaseSync, ado: ReturnType<typeof discovery>,
-                                body: unknown, save: boolean): Promise<Selection> {
+                                body: unknown, save: boolean, config?: SyncConfig, action?: 'refresh' | 'publish'): Promise<Selection> {
   const { auth, organization } = parseTarget(body)
   if (!body || typeof body !== 'object' || !('localProjectId' in body) || typeof body.localProjectId !== 'string'
       || !('projectId' in body) || typeof body.projectId !== 'string')
@@ -93,9 +95,25 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
     const selected = bindings.filter(item => visible.has(key(item)))
       .map(({ capability, resourceId }) => ({ capability, resourceId }))
     const job = current.get(localProjectId, connectionId)
+    const verified = job && selected.length === bindings.length && Number(job.total) === selected.length
+    const id = String(job?.id)
+    if (job && !verified && config?.selectionId === id && !action) {
+      db.prepare(`UPDATE syncJobs SET state='failed',lease=NULL,expires=NULL,publish=0,
+        error='Visibility changed. Verify access and refresh before continuing.' WHERE id=?`).run(id)
+    }
+    if (action) {
+      if (!verified || !('selectionId' in body) || body.selectionId !== id ||
+          (auth !== 'demo' && config?.selectionId !== id))
+        throw new DiscoveryError('Refresh requires the current authorized selection.', 403)
+      if (action === 'publish' && (auth === 'demo' || !config?.publisher))
+        throw new DiscoveryError('Wiki publishing is not enabled.', 403)
+      refresh(db, id, action === 'publish')
+    }
+    const sync = verified ? syncStatus(db, id, config) : undefined
     return {
       groups, selected, revision: revision(job?.id, bindings),
-      progress: job && selected.length === bindings.length && Number(job.total) === selected.length ? {
+      ...(sync && { sync }),
+      progress: verified ? {
         state: String(job.state), processed: Number(job.processed), total: Number(job.total),
         attempts: Number(job.attempts), updatedAt: Number(job.updatedAt),
         error: job.error === null ? null : String(job.error)
