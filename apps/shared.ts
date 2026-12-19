@@ -9,6 +9,17 @@ export interface Overview {
   projects: Project[]
   worker: boolean
   version: string
+  diagnostics: {
+    port: number
+    uptime: number
+    node: string
+    schema: number
+    bytes: number
+    lastBeat: number
+    pending: number
+    failed: number
+    scheduled: boolean
+  }
 }
 
 export type AdoAuth = 'entra' | 'pat' | 'demo'
@@ -53,8 +64,34 @@ export interface WikiPreview {
   markdown: string
 }
 
+export interface SyncStep {
+  binding: string
+  name: string
+  kind: string
+  state: string
+  error: string | null
+  count: number
+}
+
+export interface RecordPage {
+  records: { title: string; url: string; date: string | null; id: string }[]
+  more: boolean
+}
+
+export type Layout = 'standard' | 'full'
+export interface WikiPlan {
+  pages: WikiPreview[]
+  snapshot: string
+  history: { time: number; destination: string; path: string; result: string }[]
+}
+export interface Comparison {
+  token: string
+  changes: { path: string; before: string | null; action: string }[]
+}
+
 export interface SyncStatus {
   id: string
+  scheduled: boolean
   state: string
   processed: number
   lastSuccess: number | null
@@ -65,4 +102,18 @@ export interface SyncStatus {
   coverage: { name: string; count: number }[]
   pages: WikiPreview[]
   target: string | null
+  autoPublish: boolean
+  steps: SyncStep[]
+  history: { time: number; state: string; processed: number; error: string | null }[]
+  scheduleMinutes: number | null
+  locked: boolean
+}
+
+export interface ProjectSource {
+  localId: string
+  upstream: string
+  resources: string[]
+  state: string
+  lastSuccess: number | null
+  warning: string | null
 }

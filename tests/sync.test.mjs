@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { selection } from '../apps/server/src/bindings.ts'
+import { projectSources, selection } from '../apps/server/src/bindings.ts'
+import { discovery } from '../apps/server/src/ado.ts'
 import { claim, commitBatch } from '../apps/server/src/jobs.ts'
 import { openDatabase, projects } from '../apps/server/src/storage.ts'
-import { applyApproval, hook, processSync, refresh, syncStatus } from '../apps/server/src/sync.ts'
-import { readConfig } from '../apps/server/src/sync-config.ts'
+import { applyApproval, hook, processSync, recoverSteps, refresh, syncStatus } from '../apps/server/src/sync.ts'
+import { readConfig, savedConfig } from '../apps/server/src/sync-config.ts'
+import { workspace } from '../apps/server/src/workspace.ts'
 
 const data = (body, headers = {}) => Response.json(body, { headers })
 const credentials = name => `Basic ${Buffer.from(`:${name}`).toString('base64')}`
@@ -17,7 +19,7 @@ const event = { id: 'event', eventType: 'git.push', resourceContainers: {
   project: { id: upstream }, collection: { id: 'instance' }
 } }
 
-async function fixture(t, capabilities = resources) {
+async function fixture(t, capabilities = resources, auth = 'pat') {
   const dir = mkdtempSync(join(tmpdir(), 'dw-sync-'))
   const file = join(dir, 'db')
   const state = { db: openDatabase(file), now: Date.now() + 100, read: true, writes: 0, revisions: 0,
@@ -27,7 +29,7 @@ async function fixture(t, capabilities = resources) {
     rmSync(dir, { recursive: true, force: true })
   })
   const scope = {
-    localProjectId: projects(state.db).create('Local').id, auth: 'pat', organization: 'org',
+    localProjectId: projects(state.db).create('Local').id, auth, organization: 'org',
     projectId: upstream, instanceId: 'instance', accountId: 'viewer'
   }
   const provider = {
@@ -106,6 +108,190 @@ async function fixture(t, capabilities = resources) {
   }
   return { id, state, config, services, step, status, drain, scope, provider, saved }
 }
+
+test('preview.4 manual 404 recovers the failed operation and keeps previously committed records', async t => {
+  const { id, state, scope, provider, services } = await fixture(t, ['sourceControl'], 'entra')
+  state.reader = 'viewer'
+  const ado = discovery(undefined, services.send, async () => credentials('read'))
+  const body = { ...scope, selectionId: id }
+  await selection(state.db, provider, body, false, undefined, 'refresh')
+  const step = () => processSync(state.db, { manual: { id, ado }, clock: services.clock })
+  await step()
+  await step()
+  state.db.exec(`DELETE FROM syncSteps;
+    UPDATE syncJobs SET state='failed',error='Not found or not visible to this account.'`)
+  recoverSteps(state.db)
+  const status = syncStatus(state.db, id)
+  assert.equal(status.steps[0].count, 101)
+  assert.equal(status.steps[1].kind, 'pullRequest')
+  assert.equal(status.steps[1].state, 'failed')
+  assert.equal(status.steps[2].state, 'pending')
+  await selection(state.db, provider, body, false, undefined, 'retry')
+  for (let i = 0; i < 10 && await step(); i++) {}
+  assert.equal(syncStatus(state.db, id).processed, 103)
+})
+
+test('missing resource operations continue, incomplete data is browsable and retry skips completed streams', async t => {
+  const { id, state, services, scope, provider } = await fixture(t, ['sourceControl'], 'entra')
+  state.reader = 'viewer'
+  let missing = true
+  const ado = discovery(undefined, (url, options) => missing && url.pathname.endsWith('/pullrequests')
+    ? new Response(null, { status: 404 }) : services.send(url, options), async () => credentials('read'))
+  const body = { ...scope, selectionId: id }
+  const settings = { portal: 'http://127.0.0.1:8080/' }
+  const drain = async () => {
+    for (let n = 0; n < 20; n++) if (!await processSync(state.db, { manual: { id, ado }, clock: services.clock })) return
+    assert.fail('Manual sync failed to stop')
+  }
+  await selection(state.db, provider, body, false, undefined, 'refresh')
+  await drain()
+  const partial = syncStatus(state.db, id)
+  assert.equal(partial.state, 'partial')
+  assert.equal(partial.lastSuccess, null)
+  assert.match(partial.steps.find(s => s.kind === 'pullRequest').error, /404/)
+  assert.equal(partial.steps.find(s => s.kind === 'file').state, 'completed')
+  const query = { ...body, action: 'records', binding: partial.steps[0].binding, kind: 'commit', offset: 50 }
+  assert.equal((await workspace(state.db, provider, query, settings)).records.length, 50)
+  const plan = await workspace(state.db, provider, { ...body, layout: 'standard', action: 'generate' }, settings)
+  assert.match(plan.pages[0].markdown, /Incomplete/)
+  await assert.rejects(workspace(state.db, provider, { ...body, layout: 'standard', action: 'write',
+    snapshot: plan.snapshot }, settings), { status: 409 })
+  missing = false
+  state.calls.length = 0
+  await selection(state.db, provider, body, false, undefined, 'retry')
+  await drain()
+  const complete = syncStatus(state.db, id)
+  assert.equal(complete.state, 'completed')
+  assert.deepEqual(complete.history.map(h => h.state), ['completed', 'partial'])
+  assert.ok(!state.calls.some(url => url.pathname.endsWith('/commits')))
+  state.read = false
+  await assert.rejects(workspace(state.db, provider, query, settings), { status: 403 })
+})
+
+test('Entra publication requires reviewed paths, honors ADO refusal and never overwrites manual edits', async t => {
+  const { id, state, scope, provider, drain, config } = await fixture(t, resources, 'entra')
+  await drain()
+  const settings = { portal: config.portal, config }
+  const destinationId = '22222222-2222-4222-8222-222222222222'
+  const input = { ...scope, selectionId: id, layout: 'standard', destinationId, wikiId: 'target',
+    root: '/DynamicWiki-MCT-Live', paths: ['', '01. Project Overview'] }
+  let allow = false
+  const source = provider.resources
+  provider.resources = async body => body.projectId === destinationId
+    ? [{ capability: 'documents', ok: true, items: [{ id: 'target', name: 'Destination' }] }] : source()
+  provider.wikiClient = discovery(undefined, async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer viewer')
+    if (url.pathname.endsWith('/connectionData'))
+      return data({ instanceId: 'instance', authenticatedUser: { id: 'viewer' } })
+    assert.equal(url.pathname, `/org/${destinationId}/_apis/wiki/wikis/target/pages`)
+    const path = url.searchParams.get('path')
+    const current = state.wiki.get(path)
+    if (!options.method) return current ? data({ path, content: current.content }, { etag: current.etag }) :
+      new Response(null, { status: 404 })
+    if (!allow) return new Response(null, { status: 403 })
+    assert.equal(options.method, 'PUT')
+    assert.equal(options.headers['If-None-Match'], '*')
+    const etag = `"${++state.writes}"`
+    state.wiki.set(path, { etag, content: JSON.parse(options.body).content })
+    return data({ path }, { etag })
+  }, async auth => { assert.equal(auth, 'entra'); return 'Bearer viewer' }).wikiClient
+  const call = (action, extra = {}) => workspace(state.db, provider, { ...input, action, ...extra }, settings)
+  const plan = await call('generate')
+  assert.equal(plan.pages.length, 36)
+  assert.ok(plan.pages.some(page => page.markdown.includes('Merged feature')))
+  const full = await call('generate', { layout: 'full' })
+  assert.equal(full.pages.filter(p => /^\d\d\. [^/]+$/.test(p.path)).length, 19)
+  assert.equal(new Set(full.pages.map(p => p.path)).size, 298)
+  input.snapshot = plan.snapshot
+  const comparison = await call('compare')
+  assert.equal(state.writes, 0)
+  input.token = comparison.token
+  await assert.rejects(call('write'), { status: 409 })
+  input.audienceApproved = true
+  await assert.rejects(call('write'), { status: 403 })
+  allow = true
+  await assert.rejects(call('write', { paths: [''] }), { status: 409 })
+  assert.equal((await call('write')).published, 2)
+  assert.equal((await call('generate')).history.length, 2)
+  state.wiki.get(input.root).content = 'Human changes'
+  await assert.rejects(call('compare'), { status: 409 })
+  assert.equal(state.writes, 2)
+})
+
+test('web schedules require independent credentials, persist intervals and can be disabled', async t => {
+  const { id, state, scope, provider } = await fixture(t)
+  const settings = { reader: false, writer: false, portal: 'http://127.0.0.1:8080/' }
+  const input = { ...scope, action: 'schedule', selectionId: id, enabled: true,
+    settings: { readerId: 'reader', uniformReadAccess: true, minutes: 60 } }
+  const save = () => workspace(state.db, provider, input, settings)
+  await assert.rejects(save(), { status: 400 })
+  settings.reader = true
+  await save()
+  assert.equal(savedConfig(state.db).minutes, 60)
+  assert.equal(savedConfig(state.db).selectionId, id)
+  state.db.prepare("UPDATE syncJobs SET state='completed' WHERE id=?").run(id)
+  input.enabled = false
+  await save()
+  assert.equal(savedConfig(state.db), undefined)
+  assert.equal(syncStatus(state.db, id).scheduled, false)
+})
+
+test('Entra manual sync runs once, checks identity on every page and never publishes', async t => {
+  const { id, state, services, scope, provider, saved } = await fixture(t, resources, 'entra')
+  const ado = discovery(undefined, services.send, async auth => {
+    assert.equal(auth, 'entra')
+    return credentials('read')
+  })
+  const start = () => selection(state.db, provider, { ...scope, selectionId: id }, false, undefined, 'refresh')
+  const step = () => processSync(state.db, { manual: { id, ado }, clock: services.clock })
+  assert.equal(saved.sync.state, 'ready')
+  state.reader = 'viewer'
+  await start()
+  await assert.rejects(start(), { status: 409 })
+  assert.equal(await processSync(state.db, {}), false)
+  await step()
+  state.reader = 'another-user'
+  await step()
+  assert.equal(syncStatus(state.db, id).state, 'failed')
+  state.reader = 'viewer'
+  await start()
+  for (let i = 0; i < 25 && await step(); i++) {}
+  const status = syncStatus(state.db, id)
+  assert.equal(status.state, 'completed')
+  assert.equal(status.scheduled, false)
+  assert.equal(status.pages.length, 7)
+  assert.equal(state.writes, 0)
+  const [summary] = await projectSources(state.db, provider, scope)
+  assert.equal(summary.resources.length, 4)
+  assert.match(summary.warning, /failed builds/)
+  state.now += 86400000
+  assert.equal(await step(), false)
+  assert.equal(await processSync(state.db, { clock: services.clock }), false)
+  state.read = false
+  await assert.rejects(start(), { status: 403 })
+  assert.deepEqual((await projectSources(state.db, provider, scope))[0].resources, [])
+})
+
+test('unchanged selection preserves approval; removing retains history until explicitly deleted', async t => {
+  const { id, state, config, scope, provider, saved, drain } = await fixture(t, ['sourceControl'])
+  applyApproval(state.db, config)
+  await drain()
+  const save = (selected, revision, deleteHistory = false) =>
+    selection(state.db, provider, { ...scope, selected, revision, deleteHistory }, true, config)
+  const same = await save(saved.selected, saved.revision)
+  assert.equal(same.sync.id, id)
+  assert.equal(same.sync.state, 'completed')
+  const paused = await save([], same.revision)
+  const records = () => state.db.prepare('SELECT count(*) n FROM imports').get().n
+  assert.ok(records() > 0)
+  assert.equal(paused.sync, undefined)
+  assert.deepEqual(await projectSources(state.db, provider, scope), [])
+  const restored = await save(saved.selected, paused.revision)
+  assert.equal(restored.sync.scheduled, false)
+  assert.ok(records() > 0)
+  await save([], restored.revision, true)
+  assert.equal(records(), 0)
+})
 
 test('bound imports resume after restart, retain revisions and expose links, not source Wiki text', async t => {
   const { id, state, step, status, drain, scope, provider, config } = await fixture(t)

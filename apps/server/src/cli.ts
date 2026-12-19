@@ -8,8 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as wait } from 'node:timers/promises'
 import { serve } from './api'
 import { checkDatabase, openDatabase, projects, schema } from './storage'
-import { readConfig } from './sync-config'
-import { applyApproval } from './sync'
+import { readConfig, savedConfig } from './sync-config'
+import { applyApproval, recoverSteps } from './sync'
 
 declare const DW_VERSION: string
 const version = DW_VERSION
@@ -87,7 +87,8 @@ async function main() {
   const key = randomBytes(32).toString('hex')
   const adoPat = process.env.DYNAMICWIKI_ADO_PAT
   delete process.env.DYNAMICWIKI_ADO_PAT
-  const sync = readConfig()
+  recoverSteps(db)
+  const sync = readConfig() ?? (process.env.DYNAMICWIKI_SYNC_PAT ? savedConfig(db) : undefined)
   if (sync && (!process.env.DYNAMICWIKI_SYNC_PAT || (sync.publisher && !process.env.DYNAMICWIKI_PUBLISH_PAT)))
     throw new Error('Configured background identities require separate startup credentials.')
   applyApproval(db, sync)
@@ -108,8 +109,10 @@ async function main() {
   await Promise.race([once(worker, 'message'), wait(10000, null, { ref: false }).then(() => {
     throw new Error('Worker startup timeout')
   })])
-  const health = () => ({ version, worker: Date.now() - lastBeat < 7000 })
-  const app = await serve(db, projects(db), port, key, health, adoPat)
+  const health = () => ({ version, worker: Date.now() - lastBeat < 7000, lastBeat })
+  const app = await serve(db, projects(db), port, key, health, adoPat, {
+    reader: !!workerEnv.DYNAMICWIKI_SYNC_PAT, writer: !!workerEnv.DYNAMICWIKI_PUBLISH_PAT
+  })
   const ipc = createServer(socket => {
     socket.setTimeout(5000, () => socket.destroy())
     socket.on('error', e => console.error(e.message))

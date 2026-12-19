@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
-import type { Selection, SelectionItem } from '../../shared'
-import { DiscoveryError, parseTarget, type discovery } from './ado.ts'
+import type { ProjectSource, Selection, SelectionItem } from '../../shared'
+import { DiscoveryError, object, parseTarget, type discovery } from './ado.ts'
 import { isReadCapability } from './connectors.ts'
 import { enqueueMetadata } from './jobs.ts'
 import { connections, transaction } from './storage.ts'
@@ -26,7 +26,7 @@ function chosen(input: unknown, visible: Map<string, string>) {
 }
 
 export async function selection(db: DatabaseSync, ado: ReturnType<typeof discovery>,
-                                body: unknown, save: boolean, config?: SyncConfig, action?: 'refresh' | 'publish'): Promise<Selection> {
+                                body: unknown, save: boolean, config?: SyncConfig, action?: 'refresh' | 'publish' | 'retry'): Promise<Selection> {
   const { auth, organization } = parseTarget(body)
   if (!body || typeof body !== 'object' || !('localProjectId' in body) || typeof body.localProjectId !== 'string'
       || !('projectId' in body) || typeof body.projectId !== 'string')
@@ -70,26 +70,38 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
       : null
     if (requested) {
       const previous = existing()
-      if (!('revision' in body) || body.revision !== revision(current.get(localProjectId, connectionId)?.id, previous))
+      const last = current.get(localProjectId, connectionId)
+      if (!('revision' in body) || body.revision !== revision(last?.id, previous))
         throw new DiscoveryError('Selection changed elsewhere. Rediscover resources.', 409)
-      const stage = db.prepare('UPDATE resourceBindings SET pendingName=? WHERE id=?')
-      const remove = db.prepare('DELETE FROM resourceBindings WHERE id=?')
-      for (const binding of previous) {
-        const id = key(binding)
-        if (!visible.has(id)) {
-          // Incomplete discovery is not evidence of deletion. Suspend pending work instead.
-          stage.run(null, binding.id)
-        } else if (requested.delete(id)) {
-          stage.run(visible.get(id)!, binding.id)
-        } else {
-          remove.run(binding.id)
+      const same = previous.length === requested.size && previous.every(b => requested.has(key(b)))
+      if (same && last && last.total === previous.length && last.state === 'failed') {
+        db.prepare(`UPDATE metadataJobs SET state='queued',attempts=0,error=NULL,availableAt=0
+          WHERE id=?`).run(String(last.id))
+      } else if (!same || !last || last.total !== previous.length) {
+        const stage = db.prepare('UPDATE resourceBindings SET pendingName=? WHERE id=?')
+        const remove = db.prepare('deleteHistory' in body && body.deleteHistory === true
+          ? 'DELETE FROM resourceBindings WHERE id=?'
+          : 'UPDATE resourceBindings SET active=0,pendingName=NULL WHERE id=?')
+        for (const binding of previous) {
+          const id = key(binding)
+          if (!visible.has(id)) {
+            // Incomplete discovery is not evidence of deletion. Suspend pending work instead.
+            stage.run(null, binding.id)
+          } else if (requested.delete(id)) {
+            stage.run(visible.get(id)!, binding.id)
+          } else {
+            remove.run(binding.id)
+          }
         }
+        const restore = db.prepare(`UPDATE resourceBindings SET active=1 WHERE projectId=? AND connectionId=?
+          AND capability=? AND resourceId=? AND active=0 RETURNING id`)
+        for (const [id, item] of requested) {
+          const restored = restore.get(localProjectId, connectionId, item.capability, item.resourceId)
+          const binding = restored ?? store.bind({ ...item, connectionId, projectId: localProjectId })
+          stage.run(visible.get(id)!, String(binding.id))
+        }
+        enqueueMetadata(db, localProjectId, connectionId, Date.now())
       }
-      for (const [id, item] of requested) {
-        const binding = store.bind({ ...item, connectionId, projectId: localProjectId })
-        stage.run(visible.get(id)!, binding.id)
-      }
-      enqueueMetadata(db, localProjectId, connectionId, Date.now())
     }
     const bindings = existing()
     const selected = bindings.filter(item => visible.has(key(item)))
@@ -97,18 +109,39 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
     const job = current.get(localProjectId, connectionId)
     const verified = job && selected.length === bindings.length && Number(job.total) === selected.length
     const id = String(job?.id)
-    if (job && !verified && config?.selectionId === id && !action) {
+    if (job && !verified && !action) {
       db.prepare(`UPDATE syncJobs SET state='failed',lease=NULL,expires=NULL,publish=0,
         error='Visibility changed. Verify access and refresh before continuing.' WHERE id=?`).run(id)
     }
     if (action) {
-      if (!verified || !('selectionId' in body) || body.selectionId !== id ||
-          (auth !== 'demo' && config?.selectionId !== id))
+      if (!verified || !('selectionId' in body) || body.selectionId !== id)
         throw new DiscoveryError('Refresh requires the current authorized selection.', 403)
-      if (action === 'publish' && (auth === 'demo' || !config?.publisher))
+      if (action === 'publish' && (auth === 'demo' || !config?.publisher || config.selectionId !== id))
         throw new DiscoveryError('Wiki publishing is not enabled.', 403)
-      refresh(db, id, action === 'publish')
+      if (action === 'retry') {
+        const updated = db.prepare(`UPDATE syncJobs SET state='queued',checkpoint=NULL,due=0,attempts=0,
+          error=NULL,requested=0,publish=0,lease=NULL,expires=NULL,pageIndex=0,
+          processed=(SELECT count(*) FROM imports i JOIN syncSteps s ON s.binding=i.bindingId AND s.kind=i.kind
+            WHERE s.job=syncJobs.id AND s.state='completed' AND i.seen=syncJobs.started)
+          WHERE id=? AND state IN ('partial','failed') AND started IS NOT NULL
+          AND (approval='manual' OR id=?) AND EXISTS(SELECT 1 FROM syncSteps WHERE job=? AND state='failed')`)
+          .run(id, config?.selectionId ?? '', id)
+        if (!updated.changes) throw new DiscoveryError('No failed operations to retry. Use Sync Now.', 409)
+        db.prepare('DELETE FROM syncCursors WHERE jobId=?').run(id)
+      } else if (auth !== 'demo' && config?.selectionId !== id) {
+        if (job.state !== 'completed') throw new DiscoveryError('Wait for resource setup to complete.', 409)
+        const updated = db.prepare(`UPDATE syncJobs SET approval='manual',state='queued',due=0,
+          checkpoint=NULL,started=NULL,attempts=0,lease=NULL,expires=NULL,error=NULL,processed=0,
+          publish=0,pageIndex=0,requested=0,publication=NULL,
+          lastSuccess=CASE WHEN approval='manual' THEN lastSuccess ELSE NULL END,
+          coveredThrough=CASE WHEN approval='manual' THEN coveredThrough ELSE NULL END,
+          lastFull=CASE WHEN approval='manual' THEN lastFull ELSE NULL END
+          WHERE id=? AND (approval IS NOT 'manual' OR state NOT IN ('queued','running','retry'))`).run(id)
+        if (!updated.changes) throw new DiscoveryError('Sync already in progress.', 409)
+        db.prepare('DELETE FROM syncSteps WHERE job=?').run(id)
+      } else refresh(db, id, action === 'publish')
     }
+
     const sync = verified ? syncStatus(db, id, config) : undefined
     return {
       groups, selected, revision: revision(job?.id, bindings),
@@ -120,6 +153,47 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
       } : null
     }
   })
+}
+
+export async function projectSources(db: DatabaseSync, ado: ReturnType<typeof discovery>, body: unknown,
+                                     config?: SyncConfig): Promise<ProjectSource[]> {
+  if (!object(body)) throw new DiscoveryError('Missing connection.', 400)
+  const { auth, organization } = parseTarget(body)
+  const session = await ado.test(body)
+  if (body.accountId !== session.account.id || body.instanceId !== session.instanceId)
+    throw new DiscoveryError('Account changed. Test the connection again.', 409)
+  const scopes = db.prepare(`SELECT m.projectId,a.upstreamProject FROM metadataJobs m
+    JOIN adoScopes a ON a.connectionId=m.connectionId WHERE a.auth=? AND a.organization=?
+    AND a.accountId=? AND a.instanceId=? AND EXISTS (SELECT 1 FROM resourceBindings b
+      WHERE b.projectId=m.projectId AND b.connectionId=m.connectionId AND b.active=1)`)
+    .all(auth, organization, session.account.id, session.instanceId)
+  const sources: ProjectSource[] = []
+  const labels = { sourceControl: 'Repository', documents: 'Wiki', pipelines: 'Pipeline', workItems: 'Board' }
+  for (const row of scopes) {
+    const project = session.projects.find(item => item.id === row.upstreamProject)
+    const localId = String(row.projectId)
+    if (!project) {
+      sources.push({ localId, upstream: 'Unavailable', resources: [], state: 'Access unverified',
+        lastSuccess: null, warning: 'Check project membership and reconnect.' })
+      continue
+    }
+    const result = await selection(db, ado, { ...body, projectId: project.id, localProjectId: localId }, false, config)
+    const selected = new Set(result.selected.map(key))
+    const resources = result.groups.flatMap(group => group.ok ? group.items.filter(item =>
+      selected.has(key({ capability: group.capability, resourceId: item.id })))
+      .map(item => `${labels[group.capability]}: ${item.name}`) : [])
+    const sync = result.sync
+    const failures = sync?.state === 'completed' ? db.prepare(`SELECT count(*) n FROM imports i
+      JOIN resourceBindings b ON b.id=i.bindingId JOIN metadataJobs m ON m.projectId=b.projectId
+      AND m.connectionId=b.connectionId WHERE m.id=? AND b.active=1 AND i.current=1
+      AND i.kind='run' AND i.title LIKE '%: failed'`).get(sync.id)?.n : null
+    sources.push({ localId, upstream: project.name, resources,
+      state: result.progress?.state === 'completed' ? sync?.state ?? 'Not synced' : result.progress?.state ?? 'Access unverified',
+      lastSuccess: sync?.lastSuccess ?? null,
+      warning: !result.progress ? 'Some sources could not be verified. Sync is paused.' :
+        result.progress.error ?? sync?.error ?? (failures ? `${failures} failed builds in imported history.` : null) })
+  }
+  return sources
 }
 
 // Discovery lists candidates. A bound read additionally requires a current, matching local selection.

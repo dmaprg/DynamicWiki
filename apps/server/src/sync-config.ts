@@ -1,4 +1,6 @@
 import { object } from './ado.ts'
+import type { DatabaseSync } from 'node:sqlite'
+import type { Layout } from '../../shared'
 
 export interface Publisher {
   accountId: string
@@ -6,6 +8,7 @@ export interface Publisher {
   wikiId: string
   root: string
   automatic: boolean
+  layout?: Layout
 }
 
 export interface SyncConfig {
@@ -13,6 +16,7 @@ export interface SyncConfig {
   readerId: string
   publisher?: Publisher
   portal: string
+  minutes?: number
 }
 
 export function readConfig(raw = process.env.DYNAMICWIKI_SYNC): SyncConfig | undefined {
@@ -26,6 +30,11 @@ export function readConfig(raw = process.env.DYNAMICWIKI_SYNC): SyncConfig | und
       !(url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1')))
     throw new Error('Use an HTTPS or loopback portal without credentials, query or fragment.')
   const config: SyncConfig = { selectionId: data.selectionId, readerId: data.readerId, portal: url.href }
+  if (data.minutes !== undefined) {
+    if (typeof data.minutes !== 'number' || ![15, 30, 60, 360, 1440].includes(data.minutes))
+      throw new Error('Select a supported polling interval.')
+    config.minutes = data.minutes
+  }
   const target = data.publisher
   if (target !== undefined) {
     if (!object(target) || !id(target.accountId) || target.accountId.toLowerCase() === data.readerId.toLowerCase() ||
@@ -36,6 +45,13 @@ export function readConfig(raw = process.env.DYNAMICWIKI_SYNC): SyncConfig | und
       accountId: target.accountId, projectId: target.projectId, wikiId: target.wikiId,
       root: target.root, automatic: target.automatic === true
     }
+    if (target.layout === 'standard' || target.layout === 'full') config.publisher.layout = target.layout
   }
+
   return config
+}
+
+export function savedConfig(db: DatabaseSync) {
+  const row = db.prepare('SELECT settings FROM schedule WHERE slot=1').get()
+  return row ? readConfig(String(row.settings)) : undefined
 }

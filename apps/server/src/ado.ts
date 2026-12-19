@@ -89,8 +89,8 @@ function resource(value: unknown): Resource {
 export function discovery(pat: string | undefined, send: typeof fetch = fetch, signIn = authorize) {
   async function client(auth: 'entra' | 'pat', organization: string) {
     const authorization = await signIn(auth, pat)
-    const signal = AbortSignal.timeout(30000)
     async function get(path: string, cursor?: string, write?: { content: string; etag: string | null }) {
+      const signal = AbortSignal.timeout(30000)
       const url = new URL(`https://dev.azure.com/${organization}/${path}`)
       if (path !== '_apis/connectionData') url.searchParams.set('api-version', '7.1')
       if (cursor) url.searchParams.set('continuationToken', cursor)
@@ -101,11 +101,13 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
         if (write) {
           headers['Content-Type'] = 'application/json'
           if (write.etag) headers['If-Match'] = write.etag
+          else headers['If-None-Match'] = '*'
         }
         const response = await send(url, {
           signal, redirect: 'manual',
           headers, ...(write ? { method: 'PUT', body: JSON.stringify({ content: write.content }) } : {})
         })
+        if (write && response.status === 403) throw new DiscoveryError('ADO denied Wiki write access. Check Wiki permissions.', 403)
         if (!response.ok) failed(response)
         if (!response.headers.get('content-type')?.toLowerCase().includes('application/json'))
           throw new DiscoveryError('Expected JSON from Azure DevOps. Check sign-in and network access.')
@@ -146,6 +148,19 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
   }
 
   return {
+    async wikiClient(organization: string, instanceId: string, accountId: string) {
+      const remote = await client('entra', parseTarget({ auth: 'entra', organization }).organization)
+      if (remote.account.id !== accountId || remote.instanceId !== instanceId)
+        throw new DiscoveryError('Account changed. Test the connection again.', 409)
+      return remote.get
+    },
+    async interactive(auth: 'entra' | 'pat', organization: string, instanceId: string, accountId: string) {
+      const target = parseTarget({ auth, organization })
+      const remote = await client(auth, target.organization)
+      if (remote.account.id !== accountId || remote.instanceId !== instanceId)
+        throw new DiscoveryError('Account changed. Test the connection again.', 409)
+      return (path: string, cursor?: string) => remote.get(path, cursor)
+    },
     async background(organization: string, instanceId: string, accountId: string, allowWrite = false) {
       const target = parseTarget({ auth: 'pat', organization })
       const remote = await client('pat', target.organization)

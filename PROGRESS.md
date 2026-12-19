@@ -1,6 +1,6 @@
 # DynamicWiki — 项目进度与开发交接
 
-最后更新：2026-12-16 · 开发分支 `dev` · M2 进行中 · 最近标签 `M2.5_Bindings_and_Jobs` · 应用版本 `0.2.0-preview.3`（本机预览）
+最后更新：2026-12-18 · 开发分支 `dev` · M2 进行中 · 最近标签 `M2.5_Bindings_and_Jobs` · 应用版本 `0.2.0-preview.5`（本机预览）
 
 **接手结论：M2.6–M2.8 已有离线验证的本机预览实现，不等于真实环境验收。** 下一步先用模拟来源验证大项目分页、历史范围和读者撤权策略。仅允许离线测试；未经另行授权不要连接真实 ADO、启用后台身份或写入 Wiki。见[试用说明](docs/DEPLOYMENT.md#living-wiki)。
 
@@ -47,10 +47,10 @@ pnpm start
 | [工程脚本](package.json)、[工作区](pnpm-workspace.yaml)、[编译配置](tsconfig.json) | pnpm 管理应用和独立打包依赖；锁文件随代码提交。 |
 | [启动器](apps/server/src/cli.ts) | 解析目录与端口、SQLite 独占锁、启动 API 与 Worker、本机 IPC 管理、停机备份恢复。已有 `start/status/stop/doctor/version/backup/restore`。 |
 | [API](apps/server/src/api.ts)、[共享类型](apps/shared.ts) | NestJS 提供 `GET /api/overview`、`POST /api/setup`、`POST /api/projects`。当前仅本机管理员，无团队身份或上游权限验证。 |
-| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 5：增加导入版本、同步任务、游标、事件去重和发布映射。迁移按顺序追加，不能改写已有版本。 |
+| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 7：增加分项同步进度、同步与发布历史及定时设置。迁移按顺序追加，不能改写已有版本。 |
 | [导入](apps/server/src/imports.ts)、[同步](apps/server/src/sync.ts)、[模板与发布](apps/server/src/living-wiki.ts) | 按已保存选择同步，自动轮询、事件提示和手动触发；离线样例与真实身份隔离。源 Wiki 仅作链接。 |
 | [只读连接器](apps/server/src/connectors.ts) | 按能力读取绑定资源，校验页范围、区分错误并附加稳定来源身份。模拟实现仅在测试中。 |
-| [ADO 发现](apps/server/src/ado.ts)、[Connections 页面](apps/web/src/connections.tsx) | 只读试连、项目列表、默认团队看板及其他资源发现。独立离线示例；PAT 从启动环境读取，Entra 使用 Azure CLI。 |
+| [ADO 发现](apps/server/src/ado.ts)、[Connections 页面](apps/web/src/connections.tsx) | 只读试连、发现与一次性同步，跨页面保留选择。Projects 按身份核验来源；System status 显示本机诊断。独立离线示例；PAT 从启动环境读取，Entra 使用 Azure CLI。 |
 | [绑定](apps/server/src/bindings.ts)、[任务](apps/server/src/jobs.ts)、[后台进程](apps/server/src/worker.ts) | 按账号和项目核验、保存、入队；子进程发送心跳、处理本地资源名称版本，持久化断点和进度。 |
 | [Web](apps/web/src/main.tsx)、[样式](apps/web/src/style.css) | React、Vite、Lucide 和 CSS；本地向导、项目列表、新增项目、System status。完整[界面设计](docs/UI-UX-DESIGN.md)尚未落地。 |
 | [构建](scripts/build.mjs)、[打包](scripts/package.mjs)、[运行时清单](packaging/package.json) | esbuild 打包服务端，Vite 构建前端。两套运行时依赖隔离，避免覆盖开发命令的 Node。Windows 使用 `.cmd` 启动器，Linux 使用 shell。 |
@@ -81,7 +81,10 @@ pnpm start
 | [x] M2.5 | M2.2 | 元数据持久任务、租约、重试、检查点和进度。对象、版本、后续工作和检查点同事务提交；测试重启和重放。R04 前置。 |
 | [~] M2.6 | M2.4、M2.5 | 已实现提交、PR、文件路径、看板修订、Wiki 链接、流水线定义和运行历史。模拟验证跨页重启、去重及覆盖时间。待核对真实团队映射、大清单和历史窗口。 |
 | [~] M2.7 | M2.6 | 已实现重叠轮询、全量对账、事件提示去重、退避与失权暂停。缺失只移出当前覆盖，不判为删除。真实事件投递、多用户授权和确定删除仍待验收。 |
-| [~] M2.8 | M2.6、M2.7 | 已实现资源、仓库概况/结构/变化、流水线索引、看板和 Wiki 链接模板，手动及定时刷新，独立发布身份、版本保护和超时核对。读者范围仅管理员确认；自动 ACL 验证、差异界面和真实联调待完成。 |
+| [~] M2.8 | M2.6、M2.7 | 已实现资源、仓库概况/结构/变化、流水线索引、看板和 Wiki 链接模板，手动及定时刷新，独立发布身份、版本保护和超时核对。读者范围仅管理员确认；自动 ACL 验证和真实联调待完成。 |
+| [~] M2.9 | M2.6 | 分项进度、部分预览、记录分页、错误定位、重试、资源批量选择与摘要。待真实大项目验收。 |
+| [~] M2.10 | M2.8 | 两套目录、Markdown 对比、当前 Entra 身份按选择发布、历史。待真实 Wiki 联调及后续 ADO 组限制。 |
+| [~] M2.11 | M2.7 | 网页配置单组定时同步与独立发布，凭据仍由启动环境提供。待真实后台身份验收。 |
 
 **待决事项与阻塞点：** 仅面向可信单用户设备。后台读取与受管发布使用不同的管理员配置身份，均不得借用交互身份。实际接入前需审批历史范围、受众、网络和专用目标目录。不以同步身份代替用户权限，不依赖入站地址，不引入 AI。
 
@@ -101,6 +104,10 @@ pnpm start
 **未排期：** 其他厂商连接器、部门分组、更多安装渠道、可选 Python 预测分析、代码结构与文档漂移分析、决策史、影响分析和知识缺口提示。先验证需求，不提前创建空模块。
 
 ## 5. 验证记录与复现
+
+2026-12-18，preview.5：类型检查和构建通过，28 项测试通过（含旧 404 检查点恢复、部分同步、重试、模拟 Entra 发布与拒绝、定时配置）。沙箱拒绝回环连接，3 项本地 HTTP 测试与浏览器流程待复测。两套 ZIP 校验通过，Windows 启动器版本已核验。未连接真实 ADO、未写入 Wiki、未运行 Linux。
+
+2026-12-18，preview.4：类型检查、构建和 28/28 离线测试通过。Edge 验证切页、身份、项目记忆及状态；模拟 Entra 验证一次性读取、身份变化中止、停用与恢复历史。两个 x64 ZIP 校验通过，Windows 解压后确认启动器版本。Linux 未运行；未连接真实 ADO 或发布页面。
 
 2026-12-16，M2.6–M2.8：设置 `DW_BROWSER` 后 `pnpm test` 通过类型检查、构建、26/26 测试（含 Edge、[模拟同步与发布](tests/sync.test.mjs)）。`pnpm run package` 生成两个 x64 ZIP，校验均通过。Windows 解压后独立启动，四类示例各选一项，验证七页预览及停机。Linux 未运行，未访问真实 ADO 或发布页面。本地发行包不入库。
 

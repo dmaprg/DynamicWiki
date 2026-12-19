@@ -6,11 +6,13 @@ import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Overview } from '../../shared'
-import { DuplicateProject, type ProjectStore } from './storage'
+import { DuplicateProject, schema, type ProjectStore } from './storage'
 import { discovery, DiscoveryError } from './ado'
-import { boundResource, selection } from './bindings'
-import { readConfig } from './sync-config'
-import { hook } from './sync'
+import { boundResource, projectSources, selection } from './bindings'
+import { readConfig, savedConfig } from './sync-config'
+import { workspace } from './workspace'
+import { hook, processSync } from './sync'
+import { setTimeout as wait } from 'node:timers/promises'
 
 function nameOf(input: unknown) {
   if (!input || typeof input !== 'object' || !('name' in input) ||
@@ -20,18 +22,48 @@ function nameOf(input: unknown) {
 }
 
 export async function serve(db: DatabaseSync, store: ProjectStore, port: number, key: string,
-                            health: () => Pick<Overview, 'worker' | 'version'>, adoPat: string | undefined) {
+                            health: () => Pick<Overview, 'worker' | 'version'> & { lastBeat: number }, adoPat: string | undefined,
+                            credentials: { reader: boolean; writer: boolean }) {
   const owner = () => db.prepare('SELECT owner FROM settings').get()?.owner
   const ado = discovery(adoPat)
-  const config = readConfig()
+  const startup = readConfig()
+  const current = () => startup ?? (credentials.reader ? savedConfig(db) : undefined)
   const hookKey = process.env.DYNAMICWIKI_HOOK_KEY
   delete process.env.DYNAMICWIKI_HOOK_KEY
-  async function discover(action: 'test' | 'resources' | 'selection' | 'save' | 'bound' | 'refresh' | 'publish' | 'hook', body: unknown) {
+  const manualRuns = new Set<Promise<void>>()
+  let stopping = false
+  db.exec(`UPDATE syncJobs SET state='failed',error='Manual sync interrupted. Select Sync now to retry.',
+    expires=NULL,lease=NULL WHERE approval='manual' AND state IN ('queued','running','retry')`)
+  async function runOnce(id: string) {
+    while (!stopping) {
+      if (await processSync(db, { manual: { id, ado } })) continue
+      const retry = db.prepare("SELECT due FROM syncJobs WHERE id=? AND state='retry'").get(id)
+      if (!retry) break
+      await wait(Math.min(1000, Math.max(1, Number(retry.due) - Date.now())))
+    }
+  }
+  async function discover(action: 'test' | 'resources' | 'selection' | 'save' | 'bound' | 'refresh' | 'retry' | 'publish' | 'hook' | 'sources' | 'workspace', body: unknown) {
     if (!owner()) throw new ConflictException('Set up the local administrator first.')
     try {
+      const config = current()
+      if (action === 'workspace') return await workspace(db, ado, body, {
+        config, locked: !!startup, ...credentials, portal: config?.portal ?? `http://127.0.0.1:${port}/`
+      })
       if (action === 'bound') return await boundResource(db, ado, body)
       if (action === 'hook') return hook(db, body, config)
-      if (action === 'refresh' || action === 'publish') return await selection(db, ado, body, false, config, action)
+      if (action === 'sources') return await projectSources(db, ado, body, config)
+      if (action === 'refresh' || action === 'publish' || action === 'retry') {
+        const result = await selection(db, ado, body, false, config, action)
+        if (result.sync && !result.sync.scheduled) {
+          const id = result.sync.id
+          const run = runOnce(id).catch(() => {
+            console.error('Manual sync stopped unexpectedly', id)
+            db.prepare("UPDATE syncJobs SET state='failed',error='Manual sync failed. Check local storage.' WHERE id=?").run(id)
+          }).finally(() => manualRuns.delete(run))
+          manualRuns.add(run)
+        }
+        return result
+      }
       if (action === 'selection' || action === 'save') return await selection(db, ado, body, action === 'save', config)
       return await ado[action](body)
     } catch (error) {
@@ -41,6 +73,26 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
   }
   @Controller('api')
   class Api {
+    async onModuleDestroy() {
+      stopping = true
+      await Promise.all(manualRuns)
+    }
+
+    @Post('ado/sources')
+    sources(@Body() body: unknown) {
+      return discover('sources', body)
+    }
+
+    @Post('ado/workspace')
+    workspaceAction(@Body() body: unknown) {
+      return discover('workspace', body)
+    }
+
+    @Post('ado/retry')
+    retry(@Body() body: unknown) {
+      return discover('retry', body)
+    }
+
     @Post('ado/hook')
     receive(@Body() body: unknown) {
       return discover('hook', body)
@@ -84,7 +136,13 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
     @Get('overview')
     overview(): Overview {
       const user = owner()
-      return { ...health(), owner: user ? String(user) : null, projects: store.list() }
+      const { lastBeat, worker, version } = health()
+      const jobs = db.prepare(`SELECT sum(state IN ('queued','running','retry')) pending, sum(state='failed') failed
+        FROM (SELECT state FROM metadataJobs UNION ALL SELECT state FROM syncJobs)`).get()
+      return { worker, version, owner: user ? String(user) : null, projects: store.list(),
+        diagnostics: { port, uptime: Math.floor(process.uptime()), node: process.version, schema,
+          bytes: Number(db.prepare('PRAGMA page_count').get()?.page_count) * Number(db.prepare('PRAGMA page_size').get()?.page_size),
+          lastBeat, pending: Number(jobs?.pending), failed: Number(jobs?.failed), scheduled: !!current() } }
     }
 
     @Post('setup')

@@ -87,6 +87,31 @@ const migrations = [
   CREATE TABLE publications (
     target TEXT PRIMARY KEY, owner TEXT NOT NULL, digest TEXT NOT NULL,
     etag TEXT NOT NULL, published INTEGER NOT NULL, pending TEXT
+  ) STRICT;`,
+  `ALTER TABLE resourceBindings ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1));`,
+  `CREATE TABLE syncSteps (
+    job TEXT NOT NULL REFERENCES syncJobs(id) ON DELETE CASCADE,
+    binding TEXT NOT NULL REFERENCES resourceBindings(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, state TEXT NOT NULL, error TEXT,
+    PRIMARY KEY(job,binding,kind)
+  ) STRICT;
+  CREATE TABLE syncHistory (
+    job TEXT NOT NULL REFERENCES syncJobs(id) ON DELETE CASCADE,
+    time INTEGER NOT NULL, state TEXT NOT NULL, processed INTEGER NOT NULL, error TEXT
+  ) STRICT;
+  CREATE TRIGGER recordSync AFTER UPDATE OF state ON syncJobs
+    WHEN NEW.state IN ('completed','partial','failed') AND OLD.state<>NEW.state
+    BEGIN
+      INSERT INTO syncHistory VALUES(NEW.id,CAST(unixepoch('subsec')*1000 AS INTEGER),NEW.state,NEW.processed,NEW.error);
+      DELETE FROM syncHistory WHERE job=NEW.id AND rowid NOT IN
+        (SELECT rowid FROM syncHistory WHERE job=NEW.id ORDER BY rowid DESC LIMIT 50);
+    END;
+  CREATE TABLE wikiHistory (
+    owner TEXT NOT NULL, time INTEGER NOT NULL, destination TEXT NOT NULL, path TEXT NOT NULL, result TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE schedule (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), job TEXT NOT NULL REFERENCES syncJobs(id) ON DELETE CASCADE,
+    settings TEXT NOT NULL
   ) STRICT;`
 ]
 export const schema = migrations.length
@@ -120,6 +145,13 @@ export function checkDatabase(db: DatabaseSync, restoring = false) {
     db.prepare('SELECT bindingId, version, current FROM imports LIMIT 0').all()
     db.prepare('SELECT eventId FROM hookEvents LIMIT 0').all()
     db.prepare('SELECT target, digest, etag FROM publications LIMIT 0').all()
+  }
+  if (version >= 6) db.prepare('SELECT active FROM resourceBindings LIMIT 0').all()
+  if (version >= 7) {
+    db.prepare('SELECT job,binding,kind,state,error FROM syncSteps LIMIT 0').all()
+    db.prepare('SELECT job,settings FROM schedule LIMIT 0').all()
+    db.prepare('SELECT job,time,state FROM syncHistory LIMIT 0').all()
+    db.prepare('SELECT owner,time,path FROM wikiHistory LIMIT 0').all()
   }
 }
 
@@ -198,13 +230,13 @@ export function connections(db: DatabaseSync): ConnectionStore {
       return { id, projectId, connectionId, capability, resourceId }
     },
     listBindings(projectId) {
-      return db.prepare('SELECT * FROM resourceBindings WHERE projectId = ? ORDER BY id')
+      return db.prepare('SELECT * FROM resourceBindings WHERE projectId = ? AND active=1 ORDER BY id')
         .all(projectId).map(bindingFrom)
     },
     resolve(projectId, bindingId) {
       const row = db.prepare(`SELECT b.*, c.provider, c.instanceId, c.endpoint, c.credentialRef
         FROM resourceBindings b JOIN connections c ON b.connectionId = c.id
-        WHERE b.projectId = ? AND b.id = ?`).get(projectId, bindingId)
+        WHERE b.projectId = ? AND b.id = ? AND b.active=1`).get(projectId, bindingId)
       if (!row) return null
       const binding = bindingFrom(row)
       return {

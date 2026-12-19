@@ -1,12 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 import { claim, commitBatch, retry } from './jobs'
 import { processSync } from './sync'
-import { readConfig } from './sync-config'
+import { readConfig, savedConfig } from './sync-config'
 
 const db = new DatabaseSync(process.argv[2]!, { timeout: 3000 })
-const services = {
-  config: readConfig(), reader: process.env.DYNAMICWIKI_SYNC_PAT, writer: process.env.DYNAMICWIKI_PUBLISH_PAT
-}
+const startup = readConfig()
+const reader = process.env.DYNAMICWIKI_SYNC_PAT
+const writer = process.env.DYNAMICWIKI_PUBLISH_PAT
 delete process.env.DYNAMICWIKI_SYNC_PAT
 delete process.env.DYNAMICWIKI_PUBLISH_PAT
 let running: Promise<boolean> | undefined
@@ -28,7 +28,10 @@ heartbeat()
 const metadata = setInterval(processNext, 500)
 const beat = setInterval(heartbeat, 2000)
 const sync = setInterval(() => {
-  if (!running) running = processSync(db, services).finally(() => { running = undefined })
+  if (!running) {
+    const config = startup ?? (reader ? savedConfig(db) : undefined)
+    running = processSync(db, { config, reader, writer }).finally(() => { running = undefined })
+  }
 }, 200)
 process.on('disconnect', async () => {
   clearInterval(metadata)

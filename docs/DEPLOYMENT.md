@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [交付路线](ROADMAP.md)
 
-## 0.2.0-preview.3 本机预览版操作
+## 0.2.0-preview.5 本机预览版操作
 
 当前是**本机单用户预览版**，不适合共享主机、远程访问或生产部署。ZIP 内提供应用、Node.js、SQLite、静态页面及依赖声明。校验文件供核对传输完整性，尚未提供发行签名。
 
@@ -20,14 +20,14 @@
 - `status` 仅适用于运行中的实例。`doctor` 也能离线检查已有的当前版本数据库。端口占用、重复启动、目录不可写及不兼容版本会中止操作。没有数据时先运行 `start`。
 - 用 `stop` 后再 `backup`，备份文件不得已存在。恢复时先设置 `DYNAMICWIKI_HOME` 指向新的空目录，使用备份文件的绝对路径执行 `restore`，然后 `start` 核对数据。备份包含管理员和项目数据，应按原库同等级保护。
 - 预览版仅支持启动时的 SQLite 版本迁移：升级已知旧版本前保留 `.bak` 快照，迁移失败回滚事务。升级演练应使用数据库副本；覆盖式升级、自动回退和系统服务注册尚未实现。
-- 此版本首次启动升级到 schema 5。新版 `restore` 接受 schema 2–5 的备份，恢复旧库后先 `start` 完成迁移。回退请使用独立目录和对应版本的原始备份。备份含来源身份、资源名称、导入历史、检查点及发布映射；恢复副本时先禁用后台授权。
+- 此版本首次启动升级到 schema 7。新版 `restore` 接受 schema 2–7 的备份，恢复旧库后先 `start` 完成迁移。回退请使用独立目录和对应版本的原始备份。备份含来源身份、资源名称、导入历史、检查点、定时设置及发布映射；恢复副本时不要注入后台凭据，以免恢复定时读写。
 
 ## Connections：离线预览与换机联调
 
 ### 准备
 
 1. 旧程序先停机备份。将新版 ZIP 解压到**新目录**，不要覆盖 M1。可直接复制 ZIP 和校验文件到新电脑；Git 仓库不含 ZIP。若从 `dev` 源码运行，更新后执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm start`。只有需要分发时才运行 `pnpm run package`。
-2. 全新试用不需要迁移本地数据。若要带上旧项目，先在新目录按上节恢复旧备份再启动。`System status` 中确认版本为 `0.2.0-preview.3`。
+2. 全新试用不需要迁移本地数据。若要带上旧项目，先在新目录按上节恢复旧备份再启动。`System status` 中确认版本为 `0.2.0-preview.5`。
 3. 用启动终端中的私有链接进入，完成本机管理员设置。没有本地项目时仅可预览；要保存绑定，先在 `Projects` 中创建本地项目。只使用本人有权访问的组织和获准的测试账户。
 
 ### 无需 ADO 的本机体验
@@ -36,10 +36,10 @@
 
 ### 保存绑定与查看进度（示例和真实来源通用）
 
-1. 确认 `Azure DevOps project` 和 `DynamicWiki project` 两个下拉框，点击 `Discover resources`。勾选所需资源，例如 Customer API 和 Stories，点击 `Save bindings`。仅在本机保存，不修改 ADO。
-2. 保存按本地项目、来源组织、远端项目、身份和认证方式隔离。再次保存会替换该范围内**当前可见**的选择。取消勾选并保存会删除被移除项的本地名称历史；权限不明的项不展示，也不自动删除。权限或其他窗口更改导致冲突时重新发现再确认。
-3. `Bindings saved` 表示已提交选择，不代表后台处理完成。稍后点击 `Reload saved selection`，应看到 `Metadata: completed · 2/2`。这是一次重新核验，会丢弃未保存勾选；不持续轮询 ADO。进度不可核实时不显示旧计数。任务失败可在排除故障后重新保存。
-4. 重启后按原方式重新试连，选同一对项目并重新发现。确认已选项和进度恢复。切到另一项目应看不到前一项目的绑定；连接身份切换后必须重新试连。示例与真实绑定不共享。
+1. 确认 `Azure DevOps project` 和 `DynamicWiki project`，点击 `Discover resources`。各组独立全选或取消全选，已选项按名称置顶；在下方核对名称和差异。`Discard Changes` 恢复本次发现时的已保存选择，`Save Selection` 保存本地选择，`Config Sync` 有更改时先保存，再进入同步页。均不写入 ADO。
+2. 选择按本地项目、组织、远端项目、身份和认证方式隔离。取消勾选并确认后默认停止同步、保留本地历史；重新选择可恢复。只有明确选择永久删除才清除该资源的本地历史，不影响远端或旧备份。不可验证的项不自动删除。冲突时重新发现再确认。
+3. `Refresh Status` 重新核验，确认 `Metadata: completed` 后点 `Sync Now`。默认使用已验证的 Azure CLI 或 PAT 账户执行一次只读导入，不授权轮询或发布。再次刷新查看进度、失败提示或 Markdown 预览。重启中断的手动同步须重新触发。若已批准定时任务，则使用独立读取身份；自动发布开启时同步也会发布。
+4. 应用内切页保留发现结果和草稿。浏览器按认证方式、实例和账户记住项目 ID，不保存 ADO 令牌。刷新网页后需重新试连，默认组织 `https://dev.azure.com/bardydx` 可修改。`Projects` 重新核验该账户的资源并显示同步状态与导入范围内的异常；`System status` 可查看 API、数据库、Worker 心跳及任务统计。
 
 ### 方式 A：Microsoft Entra ID（推荐）
 
@@ -73,13 +73,29 @@ Linux Bash 可用 `read -rsp 'Azure DevOps PAT: ' ado_pat; echo`，然后 `DYNAM
 
 ## Living Wiki
 
-**离线验证优先。** 选择 Offline sample 的四类资源，保存后点击 `Check sync status`，展开 Markdown 预览。检查完成时间、历史覆盖时间、各资源当前记录数。刷新会丢弃尚未保存的勾选。示例不会向 Azure 发送请求，也没有发布按钮。
+### 查看导入记录和重试
+
+在 `Connections` 发现已保存的项目后进入 `Synchronization`，点 `Refresh Status`。记录按资源和操作分类，点击 `View` 每页查看 50 条当前记录和来源链接。处理数包括版本及重读，不一定等于去重后的当前记录数。历史只记录升级后当前选择的最近运行。preview.4 手动同步遇到 404 时，升级可根据原检查点恢复中断操作，不需要先删除选择或重新导入。
+
+资源 404 或不完整页面会记录失败并继续独立操作；身份变更或权限错误会停止扫描。部分结果只展示本次扫描已读的当前记录，不能发布。核对权限和资源后用 `Retry Failed Resources & Continue` 跳过已完成的操作，或 `Sync Now` 重新扫描。不能核验来源时不展示旧预览。
+
+### Entra 交互发布
+
+1. `Wiki → Generate` 生成标准 9 节或完整 19 节目录，按仓库展开。展开查看 Markdown，选择页面会包含祖先。缺少证据的主题标记为待审，不自动推断发布、部署或依赖事实。
+2. 使用完整同步结果，在目标项目（例如 `Devops`）点 `Find Wikis`，选择不在来源中的 Wiki。默认专属根页为 `/DynamicWiki-MCT-Live`，不要复用原 `/DynamicWiki-MCT`。新根页会随选择创建。
+3. `Compare Changes` 读取目标内容和版本，核对新旧内容及读者范围。确认后 `Publish Now` 使用当前 Azure CLI 的 Entra 身份逐页写入，不需独立 PAT。ADO 拒绝写入时不会改用其他身份。受管页之外的现有内容和人工修改会阻止覆盖。写入中断后重新生成、比较并检查发布记录；已完成的页面不会回滚。ADO 组附加限制尚未实现。
+
+### 网页定时配置
+
+启动前只注入独立的 `DYNAMICWIKI_SYNC_PAT`，需要发布再注入独立 `DYNAMICWIKI_PUBLISH_PAT`。在 `Synchronization → Scheduled synchronization and publishing` 输入读取账号 ID、间隔和授权确认；可另填发布账号与目标 ID、根页、模板和自动发布选项。页面不接收令牌。`Save Schedule` 保存设置并触发读取，自动发布会写入整个模板；`Disable Schedule` 在任务结束后停用。只支持一组选择，修改选择会撤销原设置。启动环境的 `DYNAMICWIKI_SYNC` 优先，需在启动配置中修改。下方的权限、读者范围及单用户限制同样适用。
+
+**离线验证优先。** 选择 Offline sample 的四类资源，保存后点击 `Refresh Status`，展开 Markdown 预览。检查完成时间、历史覆盖时间、各资源当前记录数。示例自动同步，不会向 Azure 发送请求，也没有发布按钮。
 
 ### 独立后台身份
 
 限单用户、同一可见范围的试点。生产环境、多用户、受限 Area Path、存在不同历史版本访问范围的项目均不适用。不得以后台账号扩大当前用户权限。仅在管理员核实所有选定资源（含全部可读历史）对用户和读取身份均可见后，才可声明 `uniformReadAccess`。否则保持关闭。
 
-1. 保存绑定，复制 `Living Wiki → Saved selection` 的 ID。每次重新保存均产生新 ID，旧授权不再匹配。一次只批准一组绑定。
+1. 保存选择，复制 `Living Wiki → Sync settings → Selection ID`。选择不变时保留授权；改变范围后需重新审批新 ID。一次只批准一组绑定。
 2. 将下列 JSON 作为启动环境变量 `DYNAMICWIKI_SYNC`，替换示例标识。`readerId` 是独立读取账号的 ADO `authenticatedUser.id`，不是显示名。由授权的凭据管理工具向进程注入该身份的 `DYNAMICWIKI_SYNC_PAT`，只授予选定项目及资源所需的只读权限。不得复用交互登录、把令牌写入 JSON、仓库、日志或命令行。
 
 ```json
@@ -91,7 +107,7 @@ Linux Bash 可用 `read -rsp 'Azure DevOps PAT: ' ado_pat; echo`，然后 `DYNAM
 }
 ```
 
-3. 重启后匹配的任务自动执行。`Refresh sources` 手动触发；失败后排除问题再重试。移除变量并重启可停用。读取身份不得与交互身份相同。后台身份变更后应重新保存选择、重新批准。
+3. 重启后匹配的任务自动执行。`Sync Now` 手动触发；失败后排除问题再重试。移除变量并重启可停用。读取身份不得与交互身份相同。后台身份变更后应重新批准。
 4. 可选：仅向有独立认证的本机转发器开放 `POST /api/ado/hook`，转发器设置 `Authorization: Bearer <独立的 DYNAMICWIKI_HOOK_KEY>`。请勿暴露管理端口或使用管理链接。保留 ADO 事件的 `id`、`eventType`、`resourceContainers.project.id` 和 `resourceContainers.collection.id`，对应来源项目和实例。通知仅提示重新读取，不导入事件正文；无通知时轮询仍运行。
 
 ### 可选受管发布
@@ -111,7 +127,7 @@ Linux Bash 可用 `read -rsp 'Azure DevOps PAT: ' ado_pat; echo`，然后 `DYNAM
 }
 ```
 
-`automatic: false` 时先检查模板及目标，确认 `Refresh and publish` 后重新取数发布；`true` 时每次同步完成即核对并按需发布。`portal` 不得包含登录片段、查询或凭据；回环地址只打开读者本机。读者范围是管理员声明，不是自动 ACL 验证。权限变更时须立即停用并人工复核或下架已有发布，取消绑定不会删除远端页面。
+`automatic: false` 时先检查模板及目标，确认 `Sync & Publish` 后重新取数发布；`true` 时每次同步完成即核对并按需发布。`portal` 不得包含登录片段、查询或凭据；回环地址只打开读者本机。读者范围是管理员声明，不是自动 ACL 验证。权限变更时须立即停用并人工复核或下架已有发布，取消绑定不会删除远端页面。
 
 发布逐页提交，不是整批原子操作。已存在但不受本实例管理的页面、人工编辑或版本冲突会中止发布；先核对 Wiki 历史和本地预览，必要时选择新的专用根页重新审批。不会强制覆盖。任务失败期间隐藏预览。当前仅做离线模拟验证，未验证真实组织、网络转发器、限额或大项目容量。
 

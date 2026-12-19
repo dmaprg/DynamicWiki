@@ -12,7 +12,7 @@ export function enqueueMetadata(db: DatabaseSync, projectId: string, connectionI
     (SELECT id FROM metadataJobs WHERE projectId=? AND connectionId=?)`).run(projectId, connectionId)
   db.prepare(`INSERT INTO metadataJobs (id, projectId, connectionId, state, total, availableAt, updatedAt)
     SELECT ?, ?, ?, CASE WHEN count(*) = 0 THEN 'completed' ELSE 'queued' END, count(*), ?, ?
-    FROM resourceBindings WHERE projectId=? AND connectionId=? AND pendingName IS NOT NULL
+    FROM resourceBindings WHERE projectId=? AND connectionId=? AND active=1 AND pendingName IS NOT NULL
     ON CONFLICT(projectId, connectionId) DO UPDATE SET
       id=excluded.id, state=excluded.state, total=excluded.total, processed=0, cursor='', attempts=0,
       availableAt=excluded.availableAt, updatedAt=excluded.updatedAt, lease=NULL, expiresAt=NULL, error=NULL`)
@@ -57,7 +57,7 @@ export function commitBatch(db: DatabaseSync, job: Claim, clock = Date.now) {
       WHERE id=? AND state='running' AND lease=? AND expiresAt>?`).get(job.id, job.lease, clock())
     if (!task) return false
     const rows = db.prepare(`SELECT id, pendingName FROM resourceBindings
-      WHERE projectId=? AND connectionId=? AND pendingName IS NOT NULL AND id>?
+      WHERE projectId=? AND connectionId=? AND active=1 AND pendingName IS NOT NULL AND id>?
       ORDER BY id LIMIT ?`).all(String(task.projectId), String(task.connectionId), String(task.cursor), batchSize)
     const processed = Number(task.processed) + rows.length
     if (!rows.length || processed > Number(task.total)) throw new Error('Metadata selection changed during processing')

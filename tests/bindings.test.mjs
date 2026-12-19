@@ -42,8 +42,8 @@ function fixture(t, count = 2) {
     organization: 'example', projectId: 'remote', instanceId: 'org'
   }
   const read = (options = {}) => selection(state.db, provider, { ...target, ...options }, false)
-  const save = (selected, revision = null) =>
-    selection(state.db, provider, { ...target, selected, revision }, true)
+  const save = (selected, revision = null, deleteHistory = false) =>
+    selection(state.db, provider, { ...target, selected, revision, deleteHistory }, true)
   const bound = (resource, options = {}) => boundResource(state.db, provider, { ...target, ...options, resource })
   return { state, read, save, bound }
 }
@@ -104,14 +104,15 @@ test('leased page resumes from committed cursor after a restart; stale writes an
   const count = () => state.db.prepare('SELECT count(*) AS n FROM metadataVersions').get().n
   assert.equal(count(), 31)
   const replay = await save(resources, initial.revision)
-  await assert.rejects(save([], initial.revision), { status: 409 })
+  assert.equal(replay.revision, initial.revision)
   for (let n = 0; n < 31 && (await read()).progress.state === 'queued'; n++)
     commitBatch(state.db, claim(state.db, later), () => later)
   assert.equal((await read()).progress.state, 'completed')
   assert.equal(count(), 31)
-  const next = await save([repo], replay.revision)
+  const next = await save([repo], replay.revision, true)
+  await assert.rejects(save([], initial.revision), { status: 409 })
   const obsolete = claim(state.db, later)
-  await save([], next.revision)
+  await save([], next.revision, true)
   assert.equal(commitBatch(state.db, obsolete, () => later), false)
   assert.equal(count(), 0)
 })
