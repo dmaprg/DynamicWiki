@@ -14,7 +14,7 @@ export class DiscoveryError extends Error {
 const projectId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const endpoints: readonly [ResourceGroup['capability'], string][] = [
   ['sourceControl', 'git/repositories'],
-  ['workItems', 'work/boards'],
+  ['workItems', 'wit/workitemtypes'],
   ['pipelines', 'pipelines'],
   ['documents', 'wiki/wikis']
 ]
@@ -24,9 +24,14 @@ const demo: AdoSession = {
   account: { id: 'demo', name: 'Sample administrator' },
   projects: [{ id: '11111111-1111-4111-8111-111111111111', name: 'Customer Platform' }]
 }
+const preferredTypes = ['Epic', 'Task', 'Requirement', 'Change Request']
+function workItemType(name: string): Resource {
+  return { id: `wit:${name}`, name, preferred: preferredTypes.some(type => type.toLowerCase() === name.toLowerCase()) }
+}
+
 const samples: ResourceGroup[] = [
   { capability: 'sourceControl', ok: true, items: [{ id: '1', name: 'Customer API' }, { id: '2', name: 'Web portal' }] },
-  { capability: 'workItems', ok: true, items: [{ id: '3', name: 'Stories' }] },
+  { capability: 'workItems', ok: true, items: [...preferredTypes, 'Bug'].map(workItemType) },
   { capability: 'pipelines', ok: true, items: [{ id: '4', name: 'Customer CI' }] },
   { capability: 'documents', ok: true, items: [{ id: '5', name: 'Customer Platform Wiki' }] }
 ]
@@ -86,10 +91,22 @@ function resource(value: unknown): Resource {
   return { id: String(value.id), name: value.name }
 }
 
+type Query = { query: string }
+type WikiWrite = { content: string; etag: string | null }
+type WikiMove = { path: string; newPath: string; newOrder: number }
+
 export function discovery(pat: string | undefined, send: typeof fetch = fetch, signIn = authorize) {
   async function client(auth: 'entra' | 'pat', organization: string) {
     const authorization = await signIn(auth, pat)
-    async function get(path: string, cursor?: string, write?: { content: string; etag: string | null }) {
+    async function get(path: string, cursor?: string, body?: WikiWrite | Query | WikiMove) {
+      const query = body && 'query' in body ? body : undefined
+      const write = body && 'content' in body ? body : undefined
+      const move = body && 'newOrder' in body ? body : undefined
+      if (move && (!/^[a-z0-9-]+\/_apis\/wiki\/wikis\/[a-z0-9-]+\/pagemoves$/i.test(path) ||
+          move.newPath !== move.path || !Number.isSafeInteger(move.newOrder) || move.newOrder < 0))
+        throw new DiscoveryError('Invalid Wiki reorder request.', 400)
+      if (query && !/^[a-z0-9-]+\/_apis\/wit\/wiql\?\$top=\d+$/i.test(path))
+        throw new DiscoveryError('Invalid work item query destination.', 400)
       const signal = AbortSignal.timeout(30000)
       const url = new URL(`https://dev.azure.com/${organization}/${path}`)
       if (path !== '_apis/connectionData') url.searchParams.set('api-version', '7.1')
@@ -98,16 +115,17 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
         const headers: Record<string, string> = {
           Authorization: authorization, Accept: 'application/json', 'X-TFS-FedAuthRedirect': 'Suppress'
         }
+        if (body) headers['Content-Type'] = 'application/json'
         if (write) {
-          headers['Content-Type'] = 'application/json'
           if (write.etag) headers['If-Match'] = write.etag
           else headers['If-None-Match'] = '*'
         }
         const response = await send(url, {
           signal, redirect: 'manual',
-          headers, ...(write ? { method: 'PUT', body: JSON.stringify({ content: write.content }) } : {})
+          headers, ...(write ? { method: 'PUT', body: JSON.stringify({ content: write.content }) } :
+            query || move ? { method: 'POST', body: JSON.stringify(query ?? move) } : {})
         })
-        if (write && response.status === 403) throw new DiscoveryError('ADO denied Wiki write access. Check Wiki permissions.', 403)
+        if ((write || move) && response.status === 403) throw new DiscoveryError('ADO denied Wiki write access. Check Wiki permissions.', 403)
         if (!response.ok) failed(response)
         if (!response.headers.get('content-type')?.toLowerCase().includes('application/json'))
           throw new DiscoveryError('Expected JSON from Azure DevOps. Check sign-in and network access.')
@@ -121,15 +139,27 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
         throw error
       }
     }
-    async function list(path: string) {
+    async function list(path: string, types = false) {
       const items: Resource[] = []
+      const typeNames = new Set<string>()
       const seen = new Set<string>()
       let cursor: string | undefined
       do {
         const { data, next } = await get(path, cursor)
         if (!object(data) || !Array.isArray(data.value))
           throw new DiscoveryError('Expected an Azure DevOps resource list.')
-        items.push(...data.value.map(resource))
+        for (const item of data.value) {
+          if (!types) items.push(resource(item))
+          else {
+            if (!object(item) || typeof item.name !== 'string' || !item.name.trim())
+              throw new DiscoveryError('Invalid work item type returned by Azure DevOps.')
+            const name = item.name.trim()
+            if (!item.isDisabled && !typeNames.has(name.toLowerCase())) {
+              typeNames.add(name.toLowerCase())
+              items.push(workItemType(name))
+            }
+          }
+        }
         if (!next) break
         if (seen.has(next) || seen.size >= 99) throw new DiscoveryError('Incomplete resource list: pagination limit or repeated cursor.')
         seen.add(next)
@@ -159,16 +189,19 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
       const remote = await client(auth, target.organization)
       if (remote.account.id !== accountId || remote.instanceId !== instanceId)
         throw new DiscoveryError('Account changed. Test the connection again.', 409)
-      return (path: string, cursor?: string) => remote.get(path, cursor)
+      return (path: string, cursor?: string, body?: Query | WikiWrite | WikiMove) => {
+        if (body && !('query' in body)) throw new DiscoveryError('This identity is read-only.', 403)
+        return remote.get(path, cursor, body)
+      }
     },
     async background(organization: string, instanceId: string, accountId: string, allowWrite = false) {
       const target = parseTarget({ auth: 'pat', organization })
       const remote = await client('pat', target.organization)
       if (remote.account.id !== accountId || remote.instanceId !== instanceId)
         throw new DiscoveryError('Background identity or organization changed.', 403)
-      return (path: string, cursor?: string, write?: { content: string; etag: string | null }) => {
-        if (write && !allowWrite) throw new DiscoveryError('This identity is read-only.', 403)
-        return remote.get(path, cursor, write)
+      return (path: string, cursor?: string, body?: Query | WikiWrite | WikiMove) => {
+        if (body && !('query' in body) && !allowWrite) throw new DiscoveryError('This identity is read-only.', 403)
+        return remote.get(path, cursor, body)
       }
     },
     async test(body: unknown): Promise<AdoSession> {
@@ -190,7 +223,7 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
         throw new DiscoveryError('Account or organization changed. Test the connection again.', 409)
       return Promise.all(endpoints.map(async ([capability, path]): Promise<ResourceGroup> => {
         try {
-          return { capability, ok: true, items: await list(`${body.projectId}/_apis/${path}`) }
+          return { capability, ok: true, items: await list(`${body.projectId}/_apis/${path}`, capability === 'workItems') }
         } catch (error) {
           if (!(error instanceof DiscoveryError) || error.status === 401) throw error
           return { capability, ok: false, message: error.message }

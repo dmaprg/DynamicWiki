@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, Columns3, GitBranch, PlayCircle, PlugZap } from 'lucide-react'
-import type { AdoAuth, AdoSession, Project, Selection, SelectionItem } from '../../shared'
+import type { AdoAuth, AdoSession, ConnectionHint, Project, Selection, SelectionItem } from '../../shared'
 import { SyncDetails, Wiki } from './workspace'
 
 const groups = {
   sourceControl: { title: 'Repositories', icon: GitBranch },
-  workItems: { title: 'Boards · default team', icon: Columns3 },
+  workItems: { title: 'Work item types', icon: Columns3 },
   pipelines: { title: 'Pipelines', icon: PlayCircle },
   documents: { title: 'Wikis', icon: BookOpen }
 }
@@ -16,6 +16,10 @@ const methods = [
 ] as const
 
 interface Props {
+  bottleneckDays: number
+  lastConnection: ConnectionHint | undefined
+  restore: boolean
+  active: boolean
   projects: Project[]
   request<T>(route: string, payload: object): Promise<T>
   onConnection(value?: { auth: AdoAuth; session: AdoSession }): void
@@ -31,7 +35,21 @@ function preference(auth: AdoAuth, session: AdoSession) {
   return `dw:${auth}:${session.instanceId}:${session.account.id}`
 }
 
-export function Connections({ request, projects, onConnection, page, navigate }: Props) {
+function connectionHint(stored: string): ConnectionHint {
+  const value: unknown = JSON.parse(stored)
+  if (!value || typeof value !== 'object' || !('auth' in value) ||
+      (value.auth !== 'demo' && value.auth !== 'entra' && value.auth !== 'pat') ||
+      !('organization' in value) || typeof value.organization !== 'string' ||
+      !('instanceId' in value) || typeof value.instanceId !== 'string' ||
+      !('accountId' in value) || typeof value.accountId !== 'string' ||
+      !('projectId' in value) || typeof value.projectId !== 'string' ||
+      !('localProjectId' in value) || typeof value.localProjectId !== 'string')
+    throw new Error('Invalid connection preferences.')
+  return { auth: value.auth, organization: value.organization, instanceId: value.instanceId,
+    accountId: value.accountId, projectId: value.projectId, localProjectId: value.localProjectId }
+}
+
+export function Connections({ active, request, projects, onConnection, page, navigate, lastConnection, restore, bottleneckDays }: Props) {
   const [auth, setAuth] = useState<AdoAuth>('demo')
   const [organization, setOrganization] = useState('https://dev.azure.com/bardydx')
   const [session, setSession] = useState<AdoSession>()
@@ -40,8 +58,8 @@ export function Connections({ request, projects, onConnection, page, navigate }:
   const [result, setResult] = useState<Selection>()
   const [checked, setChecked] = useState<SelectionItem[]>([])
   const [saved, setSaved] = useState(false)
+  const [showAllTypes, setShowAllTypes] = useState(false)
   const [deleteHistory, setDeleteHistory] = useState(false)
-  const [configure, setConfigure] = useState(false)
   const progress = result?.progress
   const sync = result?.sync
   const [error, setError] = useState('')
@@ -51,6 +69,36 @@ export function Connections({ request, projects, onConnection, page, navigate }:
   const dirty = !!(added.length || removed.length)
   const running = !!sync && ['running', 'queued', 'retry'].includes(sync.state)
   const preparing = !!progress && !['completed', 'failed'].includes(progress.state)
+  useEffect(() => {
+    if (!restore) return
+    let current = true
+    async function resume() {
+      const stored = localStorage.getItem('dw:lastConnection')
+      const prior = stored && connectionHint(stored)
+      const hint = prior && projects.some(p => p.id === prior.localProjectId) ? prior : lastConnection
+      if (!hint) return
+      setBusy(true)
+      setAuth(hint.auth)
+      if (hint.auth !== 'demo') setOrganization(hint.organization)
+      const verified = await request<AdoSession>('ado/test', { auth: hint.auth, organization: hint.organization })
+      if (!current) return
+      if (verified.instanceId !== hint.instanceId || verified.account.id !== hint.accountId ||
+          !verified.projects.some(p => p.id === hint.projectId))
+        throw new Error('The account, organization or project access changed.')
+      const selection = await request<Selection>('ado/selection', hint)
+      if (!current) return
+      setSession(verified)
+      setSelected(hint.projectId)
+      setLocalProjectId(hint.localProjectId)
+      setResult(selection)
+      setChecked(selection.selected)
+      onConnection({ auth: hint.auth, session: verified })
+    }
+    void resume().catch(e => {
+      if (current) setError(`Could not restore connection. ${e.message} Test the connection again.`)
+    }).finally(() => { if (current) setBusy(false) })
+    return () => { current = false }
+  }, [])
   useEffect(() => {
     if (!localProjectId && projects[0]) {
       setLocalProjectId(projects[0].id)
@@ -62,14 +110,15 @@ export function Connections({ request, projects, onConnection, page, navigate }:
     const key = preference(auth, session)
     localStorage.setItem(`${key}:upstream`, selected)
     localStorage.setItem(`${key}:${selected}:local`, localProjectId)
-  }, [session, auth, selected, localProjectId])
+    localStorage.setItem('dw:lastConnection', JSON.stringify({ auth, organization, instanceId: session.instanceId,
+      accountId: session.account.id, projectId: selected, localProjectId } satisfies ConnectionHint))
+  }, [session, auth, organization, selected, localProjectId])
   function chooseProject(target: AdoSession, id: string) {
     const last = localStorage.getItem(`${preference(auth, target)}:${id}:local`)
     setSelected(id)
     setLocalProjectId(projects.find(project => project.id === last)?.id ?? projects[0]?.id ?? '')
     setResult(undefined)
     setDeleteHistory(false)
-    setConfigure(false)
     setError('')
   }
   function clear() {
@@ -81,7 +130,31 @@ export function Connections({ request, projects, onConnection, page, navigate }:
   }
   const scope = { auth, organization: session?.organization, projectId: selected,
     accountId: session?.account.id, instanceId: session?.instanceId, localProjectId }
-  async function load(target?: AdoSession, action: 'save' | 'refresh' | 'retry' | 'publish' | 'selection' = 'selection', setup = false) {
+  useEffect(() => {
+    if (!active || !session || !sync || busy || dirty || (!preparing && !running)) return
+    let current = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const next = await request<Selection>('ado/selection', scope)
+        if (!current) return
+        setResult(next)
+        setChecked(next.selected)
+        if (next.revision !== result?.revision) {
+          setSaved(false)
+          setError('Selection or visibility changed. Review the current resources.')
+        }
+      } catch (e) {
+        if (!current) return
+        clear()
+        setError(e instanceof Error ? e.message : String(e))
+      }
+    }, preparing || auth === 'demo' ? 1500 : 15000)
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
+  }, [active, session, auth, selected, localProjectId, sync, busy, dirty, preparing, running, request])
+  async function load(target?: AdoSession, action: 'save' | 'refresh' | 'retry' | 'publish' | 'selection' = 'selection') {
     const save = action === 'save'
     if (save && removed.length && !window.confirm(`Remove ${removed.length} resources from sync? ${
       deleteHistory ? 'Permanently delete their local history.' : 'Keep their local history.'} Azure DevOps will not be changed.`)) return
@@ -97,11 +170,15 @@ export function Connections({ request, projects, onConnection, page, navigate }:
               save ? { ...scope, revision: result?.revision, selected: checked, deleteHistory } : { ...scope, selectionId })
           : { groups: await request('ado/resources', scope), selected: [], revision: null, progress: null }
         setResult(response)
-        setChecked(response.selected)
+        const types = response.groups.find(group => group.capability === 'workItems')
+        const defaults = types?.ok && localProjectId && action === 'selection' &&
+          (!response.revision || response.retiredBoards)
+          ? types.items.filter(item => item.preferred).map(item => ({ capability: types.capability, resourceId: item.id }))
+          : []
+        setChecked([...response.selected, ...defaults])
+        setShowAllTypes(false)
         setDeleteHistory(false)
-        setConfigure(setup)
         setSaved(save)
-        if (setup) navigate('sync')
       } else {
         clear()
         const result = await request<AdoSession>('ado/test', { auth, organization })
@@ -124,7 +201,7 @@ export function Connections({ request, projects, onConnection, page, navigate }:
     {page !== 'connections' && <>
       <small>Saved selection</small>
       <h1>{page === 'sync' ? 'Synchronization' : 'Wiki'}</h1>
-      <p>{session && sync ? `${projects.find(p => p.id === localProjectId)?.name} · ${session.projects.find(p => p.id === selected)?.name} · ${session.account.name}` :
+      <p>{busy ? 'Checking connection and selection…' : session && sync ? `${projects.find(p => p.id === localProjectId)?.name} · ${session.projects.find(p => p.id === selected)?.name} · ${session.account.name}` :
         'Test a connection, choose both projects and discover a saved selection first.'}</p>
       {dirty && result && <p className="warning">Save or discard your resource changes before continuing.</p>}
       <button onClick={() => navigate('connections')}>Choose sources in Connections</button>
@@ -132,8 +209,8 @@ export function Connections({ request, projects, onConnection, page, navigate }:
     <div hidden={page !== 'connections'}>
     <small>Connections</small>
     <h1>Azure DevOps Services</h1>
-    <ol className="flow">{['Connect', 'Select resources', 'Configure sync', 'Sync & preview'].map((step, index) =>
-      <li key={step} aria-current={index === (!session ? 0 : !sync || dirty ? 1 : configure ? 2 : 3) ? 'step' : undefined}>
+    <ol className="flow">{['Connect', 'Select resources', 'Sync & preview'].map((step, index) =>
+      <li key={step} aria-current={index === (!session ? 0 : !sync || dirty ? 1 : 2) ? 'step' : undefined}>
         {index + 1}. {step}</li>)}</ol>
     <p>Save a local selection, then sync using your connected account. Scheduled imports and publishing require separate approval.</p>
     <form onSubmit={e => { e.preventDefault(); void load() }}>
@@ -180,20 +257,29 @@ export function Connections({ request, projects, onConnection, page, navigate }:
         {result.groups.map(group => {
           const { icon: Icon, title } = groups[group.capability]
           const ids = new Set(checked.filter(item => item.capability === group.capability).map(item => item.resourceId))
-          const items = group.ok ? [...group.items].sort((a, b) => Number(ids.has(b.id)) - Number(ids.has(a.id)) ||
+          const all = group.ok ? [...group.items].sort((a, b) => Number(ids.has(b.id)) - Number(ids.has(a.id)) ||
+            (!ids.has(a.id) ? Number(!!b.preferred) - Number(!!a.preferred) : 0) ||
             a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })) : []
-          function bulk(all: boolean) {
+          const items = group.capability === 'workItems' && !showAllTypes && !sync?.lastSuccess &&
+            !sync?.started && !running && all.some(item => item.preferred)
+            ? all.filter(item => item.preferred || ids.has(item.id)) : all
+          function bulk(selectAll: boolean) {
             setSaved(false)
             setDeleteHistory(false)
             setChecked([...checked.filter(item => item.capability !== group.capability),
-              ...(all ? items.map(item => ({ capability: group.capability, resourceId: item.id })) : [])])
+              ...(selectAll ? all.map(item => ({ capability: group.capability, resourceId: item.id })) : [])])
           }
           return <article key={group.capability} aria-label={title}>
-            <div><Icon/>{title}<b>{group.ok ? `${ids.size} / ${items.length}` : 'Unavailable'}</b>
+            <div><Icon/>{title}<b>{group.ok ? `${ids.size} / ${all.length}` : 'Unavailable'}</b>
               {localProjectId && <span className="bulk">
-                <button disabled={ids.size === items.length} onClick={() => bulk(true)}>Select All</button>
+                <button disabled={ids.size === all.length} onClick={() => bulk(true)}>Select All</button>
                 <button disabled={!ids.size} onClick={() => bulk(false)}>Unselect All</button>
               </span>}</div>
+            {group.capability === 'workItems' && group.ok && <p>{ids.size} selected of {all.length} project types.
+              {' '}Includes types outside team boards and types with no work items. This is not a count of boards or records.</p>}
+            {items.length < all.length && <button onClick={() => setShowAllTypes(true)}>
+              Show {all.length - items.length} more types before sync
+            </button>}
             {!group.ok ? <p role="alert">{group.message}</p> : group.items.length === 0 ? <p>No visible items</p> :
               <ul>{items.map(item => {
                 const matches = (entry: SelectionItem) =>
@@ -235,7 +321,8 @@ export function Connections({ request, projects, onConnection, page, navigate }:
           <p>Metadata: {progress.state} · {progress.processed}/{progress.total} · {new Date(progress.updatedAt).toLocaleString()}</p>
           {progress.error && <p role="alert">{progress.error}</p>}
         </>}
-        {result.revision && !progress && <p className="warning">Sync paused. Check permissions, rediscover resources and save again.</p>}
+        {result.retiredBoards ? <p className="warning">Old team boards were archived. Review project-wide work item types and save your selection again. Previous history is retained.</p> :
+          result.revision && !progress && <p className="warning">Sync paused. Check permissions, rediscover resources and save again.</p>}
         {!sync && result.revision && <button type="button" disabled={dirty} onClick={() => load(session)}>Refresh Status</button>}
       </article>
       <form className="selection-actions" onSubmit={e => { e.preventDefault(); void load(session, 'save') }}>
@@ -243,12 +330,7 @@ export function Connections({ request, projects, onConnection, page, navigate }:
           <button type="button" disabled={!dirty} onClick={() => {
             setChecked(result.selected); setDeleteHistory(false)
           }}>Discard Changes</button>
-          <button disabled={!dirty && progress?.state !== 'failed' && !(result.revision && !progress)}>Save Selection</button>
-          <button className="primary" type="button" disabled={!checked.length}
-            onClick={() => {
-              if (dirty) void load(session, 'save', true)
-              else { setConfigure(true); navigate('sync') }
-            }}>Config Sync</button>
+          <button className="primary" disabled={!dirty && progress?.state !== 'failed' && !(result.revision && !progress)}>Save Selection</button>
         </div>
       </form></>}
     </>}
@@ -260,14 +342,17 @@ export function Connections({ request, projects, onConnection, page, navigate }:
         <h2>Living Wiki · {preparing ? 'Preparing resources' : progress?.error ? 'Setup failed' :
           sync.state === 'ready' ? 'Ready to sync' : sync.state}</h2>
         {dirty && <p>Showing the saved selection. Save or discard your changes before syncing.</p>}
-        {sync.state === 'ready' && !progress?.error && <p>{preparing ? 'Choose Refresh Status to check when setup is complete.' :
+        {!dirty && preparing && <p role="status">Preparing resources. Sync Now will become available automatically when setup finishes.</p>}
+        {!dirty && running && <p role="status">Sync is already in progress. Status updates automatically.</p>}
+        {!dirty && progress?.state === 'failed' && <p className="warning">Retry setup with Save Selection in Connections.</p>}
+        {!dirty && sync.state === 'ready' && progress?.state === 'completed' && <p>{
           sync.scheduled ? 'Automatic sync is scheduled.' : `Select Sync Now to read the selected resources as ${session?.account.name}.`}</p>}
         {sync.state !== 'ready' && <p>Records processed: {sync.processed} · Last successful snapshot: {sync.lastSuccess
           ? new Date(sync.lastSuccess).toLocaleString() : 'Not yet available'}</p>}
         {sync.coveredThrough && <p>History covered through {new Date(sync.coveredThrough).toLocaleString()}</p>}
         {sync.started && <p>Scan started {new Date(sync.started).toLocaleString()}</p>}
         {sync.error && <p role="alert">{sync.error}</p>}
-        <details open={configure} onToggle={e => setConfigure(e.currentTarget.open)}>
+        <details>
           <summary>Sync settings</summary>
           <p>{auth === 'demo' ? 'Offline sample · automatic sync without Azure.' : sync.scheduled
             ? 'Scheduled sync uses the approved background reader.'
@@ -287,6 +372,8 @@ export function Connections({ request, projects, onConnection, page, navigate }:
             Sync & Publish
           </button>}
         </div>
+        {!dirty && sync.state === 'completed' && auth === 'entra' &&
+          <button className="primary" onClick={() => navigate('wiki')}>Open Wiki to generate and publish</button>}
         {page === 'connections' && sync.pages.length > 0 && <>
           <h3>Coverage · current records</h3>
           <ul>{sync.coverage.map((item, index) => <li key={index}>{item.name}: {item.count}</li>)}</ul>
@@ -299,7 +386,8 @@ export function Connections({ request, projects, onConnection, page, navigate }:
         {page === 'sync' && !dirty && <SyncDetails sync={sync} auth={auth} workspace={workspace}
           refresh={() => load(session)} retry={() => load(session, 'retry')} wiki={() => navigate('wiki')}/>}
       </div>
-      {!dirty && <div hidden={page !== 'wiki'}><Wiki key={sync.id} sync={sync} auth={auth} session={session}
+      {!dirty && <div hidden={page !== 'wiki'}><Wiki key={`${sync.id}:${bottleneckDays}`} sync={sync} auth={auth} session={session}
+        visible={page === 'wiki'} sources={result.selected}
         workspace={workspace} refresh={() => load(session)}
         discover={projectId => request('ado/resources', { ...scope, projectId })}/></div>}
     </>}

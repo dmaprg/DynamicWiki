@@ -8,13 +8,17 @@
 
 持续更新的软件项目知识库。把需求、代码、构建、部署和文档连起来，让团队既能查到“为什么这样改”，也能判断“这个改动是否已经交付”。
 
-**状态：0.2.0-preview.5 · M2.6–M2.11 本机预览版。** 支持交互式同步、部分结果浏览、失败重试、定时导入、Wiki 模板预览和 Entra 手动发布。默认不在后台访问 ADO、不发布；[后台读取与受管发布](docs/DEPLOYMENT.md#living-wiki)需分别审批。仅限可信单用户设备，真实组织和多用户权限尚未验收。Wiki 原文只链接，不复制或改写。下图是目标架构，搜索和 AI 尚未实现。
+**状态：0.2.0-preview.10 · M2.6–M2.11 本机预览版。** 支持自动恢复连接、交互式同步、部分结果浏览、失败重试、定时导入、Wiki 模板预览和 Entra 手动发布。默认不在后台访问 ADO、不发布；[后台读取与受管发布](docs/DEPLOYMENT.md#living-wiki)需分别审批。仅限可信单用户设备，真实组织和多用户权限尚未验收。Wiki 原文只链接，不复制或改写。下图是目标架构，搜索和 AI 尚未实现。
+
+**发布范围：** 手动预览的项目资源清单及仓库变化可包含未选择的资源名称；发布前请核对目标读者。详细活动仍限已选来源。`Settings` 可设置瓶颈天数（默认 14 天）。根页提供项目入口，回环地址仅适用于运行应用的电脑。下方演示脚本的页数不等于实际动态生成的页数。
+
+**升级提示：** 原默认团队看板选择已归档，历史保留。请重新发现，确认项目级工作项类型后点 `Save Selection → Sync Now`。涉及原看板的定时任务须重新批准。本机密码最少 4 个字符，建议使用更长的独立密码。
 
 **离线试用：** 创建本地项目，选择 `Connections → Offline sample → Load sample → Discover resources`，勾选四类资源后点击 `Save Selection`。稍后点击 `Refresh Status`，展开 `Markdown preview`。示例不访问 Azure。旧 ZIP 不会随 Git 更新。
 
 **真实来源：** 在运行应用的机器上登录 Azure CLI，选择 `Microsoft Entra ID → Test connection`，核对身份与项目后发现资源并保存。`Refresh Status` 确认准备完成，再点 `Sync Now`，默认使用已验证账户只读同步一次。`Projects` 显示该身份可见的选择、同步时间和异常，`System status` 显示实例诊断。详见[操作与升级](docs/DEPLOYMENT.md)。
 
-**查看与发布：** `Synchronization` 可按资源和操作查看记录、错误及重试结果。完整同步后，在 `Wiki` 选择 9 或 19 节模板并生成，选择目标项目和 Wiki、确认专属根路径（默认 `/DynamicWiki-MCT-Live`），比较修改并核实读者权限。`Publish Now` 用当前 Entra 账户写入，不要求后台 PAT；是否允许写入由 ADO 决定。部分同步只允许预览。
+**查看与发布：** `Synchronization` 可按资源和操作查看记录、错误及重试结果。打开 `Wiki` 自动生成本地预览，可选择 9 或 19 节模板。选择目标项目和 Wiki、确认专属根路径（默认 `/DynamicWiki-MCT-Live`），比较修改并核实读者权限。手动发布到来源 Wiki 时，生成引用会排除目标根页及其子页。`Publish Now` 用当前 Entra 账户写入，不要求后台 PAT；是否允许写入由 ADO 决定。部分同步只允许预览。
 
 **访问边界：** 原生 ADO Wiki 提供无需 Web App 在线即可阅读的已发布文档。Web App 面向团队的交互查询与管理；当前只有本机管理员入口，显示名不是登录凭据，按 ADO 组授权普通用户尚未实现。不要共享启动链接。
 
@@ -41,7 +45,7 @@
 
 ## 快速开始
 
-解压对应的 x64 ZIP 到可写的本地目录，进入该目录运行 `.\dynamicwiki.cmd start`（Windows）或 `./dynamicwiki start`（Linux）。打开终端打印的**完整私有链接**，填写管理员显示名和首个项目名称。保持终端运行，在另一终端执行 `status`、`doctor` 或 `stop`。详见[本机操作说明](docs/DEPLOYMENT.md)。
+解压对应的 x64 ZIP 到可写的本地目录，进入该目录运行 `.\dynamicwiki.cmd start`（Windows）或 `./dynamicwiki start`（Linux）。首次启动或从旧版本升级时，用终端的私有链接设置本机密码。以后可直接打开 [DynamicWiki](http://127.0.0.1:8080/) 登录。同一浏览器配置的标签页共享登录，其他浏览器单独登录。保持终端运行，在另一终端执行 `status`、`doctor` 或 `stop`。详见[本机操作说明](docs/DEPLOYMENT.md)。
 
 源码开发使用 Node.js 24 LTS（24.13+）及 pnpm 10.30.3；安装包用户不需要这些工具。
 

@@ -45,7 +45,7 @@ test('Entra resources keep permission, throttling, empty lists and numeric IDs d
     if (url.pathname.endsWith('connectionData')) return Response.json(identity)
     assert.ok(url.pathname.startsWith(`/example/${projectId}/_apis/`))
     if (url.pathname.endsWith('/git/repositories')) return page([])
-    if (url.pathname.endsWith('/work/boards')) return new Response(null, { status: 403 })
+    if (url.pathname.endsWith('/wit/workitemtypes')) return new Response(null, { status: 403 })
     if (url.pathname.endsWith('/pipelines')) return page([{ id: 7, name: 'Build' }])
     if (url.pathname.endsWith('/wiki/wikis')) return new Response(null, { status: 429, headers: { 'retry-after': '3' } })
     return noAccess()
@@ -58,6 +58,21 @@ test('Entra resources keep permission, throttling, empty lists and numeric IDs d
   assert.match(result[1].message, /Access denied/)
   assert.deepEqual(result[2].items, [{ id: '7', name: 'Build' }])
   assert.match(result[3].message, /3 seconds/)
+})
+
+test('project work item discovery prioritizes supported defaults and refreshes additional types', async () => {
+  const types = ['Epic', 'Task', 'Requirement', 'Change Request'].map(name => ({ name }))
+  const client = discovery('test-only', async url => {
+    if (url.pathname.endsWith('connectionData')) return Response.json(identity)
+    if (url.pathname.endsWith('/wit/workitemtypes')) return page(types)
+    return page([])
+  })
+  const group = (await client.resources(scope))[1]
+  assert.deepEqual(group.items.map(item => item.name), types.map(item => item.name))
+  assert.ok(group.items.every(item => item.preferred))
+  types.push({ name: 'Bug' }, { name: 'Legacy', isDisabled: true }, { name: ' bug ' })
+  const next = (await client.resources(scope))[1]
+  assert.deepEqual(next.items.filter(item => !item.preferred), [{ id: 'wit:Bug', name: 'Bug', preferred: false }])
 })
 
 test('identity change, login redirects and malformed pages never produce a successful empty list', async () => {

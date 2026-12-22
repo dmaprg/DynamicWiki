@@ -5,6 +5,8 @@ export interface Project {
 }
 
 export interface Overview {
+  bottleneckDays: number
+  lastConnection?: ConnectionHint
   owner: string | null
   projects: Project[]
   worker: boolean
@@ -23,9 +25,18 @@ export interface Overview {
 }
 
 export type AdoAuth = 'entra' | 'pat' | 'demo'
+export interface ConnectionHint {
+  auth: AdoAuth
+  organization: string
+  instanceId: string
+  accountId: string
+  projectId: string
+  localProjectId: string
+}
 export interface Resource {
   id: string
   name: string
+  preferred?: boolean
 }
 
 export interface AdoSession {
@@ -45,6 +56,7 @@ export interface SelectionItem {
 }
 
 export interface Selection {
+  retiredBoards?: boolean
   groups: ResourceGroup[]
   selected: SelectionItem[]
   revision: string | null

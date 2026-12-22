@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { AdoAuth, AdoSession, Comparison, Layout, RecordPage, Resource, ResourceGroup,
-  SyncStatus, SyncStep, WikiPlan } from '../../shared'
+  SelectionItem, SyncStatus, SyncStep, WikiPlan } from '../../shared'
 
 interface Props {
   sync: SyncStatus
@@ -10,7 +10,7 @@ interface Props {
 }
 const defaultRoot = '/DynamicWiki-MCT-Live'
 const operations: Record<string, string> = {
-  commit: 'Commits', file: 'File tree', pullRequest: 'Pull requests', workItem: 'Board work items',
+  commit: 'Commits', file: 'File tree', pullRequest: 'Pull requests', workItem: 'Project work items',
   pipeline: 'Pipeline definition', run: 'Build runs', page: 'Wiki references'
 }
 
@@ -45,7 +45,8 @@ export function SyncDetails({ sync, auth, workspace, refresh, retry, wiki }: Pro
   const failed = sync.steps.filter(step => step.state === 'failed' || step.state === 'interrupted')
   return <>
     <h2>Imported data</h2>
-    {sync.state !== 'completed' && <p className="warning">Incomplete scan. Counts include only current records seen in this scan. Publishing is blocked.</p>}
+    {sync.state !== 'completed' && <p className="warning">Publishing requires a complete scan. This is not a Wiki permission check.
+      Counts include only current records seen in this scan.</p>}
     {failed.length > 0 && <article className="selection">
       <h3>Error details</h3>
       {failed.map(step => <p key={step.binding + step.kind}>{step.name} · {operations[step.kind]} · {step.error ?? sync.error}</p>)}
@@ -114,16 +115,22 @@ export function SyncDetails({ sync, auth, workspace, refresh, retry, wiki }: Pro
   </>
 }
 
-export function Wiki({ auth, session, sync, workspace, discover, refresh }: Props & {
+export function Wiki({ auth, session, sync, workspace, discover, refresh, visible, sources }: Props & {
+  visible: boolean; sources: SelectionItem[]
   session: AdoSession; discover(projectId: string): Promise<ResourceGroup[]>
 }) {
   const { busy, run, status } = useOperation()
   const [layout, setLayout] = useState<Layout>('standard')
-  const [plan, setPlan] = useState<WikiPlan>()
+  const [generated, setGenerated] = useState<{ key: string; plan: WikiPlan }>()
+  const [previewError, setPreviewError] = useState('')
+  const [generation, setGeneration] = useState(0)
   const [paths, setPaths] = useState<string[]>([])
   const [projectId, setProject] = useState(session.projects.find(p => p.name.toLowerCase() === 'devops')?.id ?? '')
   const [wikis, setWikis] = useState<Resource[]>([])
   const [wikiId, setWiki] = useState('')
+  const [finding, setFinding] = useState(false)
+  const [wikiError, setWikiError] = useState('')
+  const [attempt, setAttempt] = useState(0)
   const [root, setRoot] = useState(defaultRoot)
   const [review, setReview] = useState<Comparison>()
   const [approved, setApproved] = useState(false)
@@ -133,17 +140,48 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh }: Prop
     setApproved(false)
     setNotice('')
   }
-  function generate() {
-    reset()
-    setPlan(undefined)
-    void run(async () => {
-      const result = await workspace<WikiPlan>('generate', { layout })
-      setPlan(result)
-      setPaths(result.pages.map(page => page.path))
-    })
-  }
-  const target = { layout, paths, destinationId: projectId, wikiId, root, snapshot: plan?.snapshot }
-  const destination = `${session.organization} / ${session.projects.find(p => p.id === projectId)?.name} / ${wikis.find(w => w.id === wikiId)?.name} ${root}`
+  useEffect(() => {
+    if (!visible || auth !== 'entra' || !projectId || wikis.length) return
+    let current = true
+    setFinding(true)
+    setWikiError('')
+    discover(projectId).then(groups => {
+      if (!current) return
+      const group = groups.find(g => g.capability === 'documents')
+      if (!group?.ok) throw new Error(group?.message ?? 'Cannot list Wikis.')
+      const available = group.items
+      if (!available.length) throw new Error('No visible Wikis. Create a Wiki in Azure DevOps or choose another project.')
+      setWikis(available)
+      if (available.length === 1) setWiki(available[0]!.id)
+    }).catch(e => { if (current) setWikiError(e.message) })
+      .finally(() => { if (current) setFinding(false) })
+    return () => { current = false }
+  }, [visible, auth, projectId, attempt])
+  const rootPath = `/${root.trim().replace(/^\//, '')}`
+  const validRoot = /^\/[a-z0-9][a-z0-9 _-]{0,70}$/i.test(rootPath)
+  const sameWiki = sources.some(s => s.capability === 'documents' && s.resourceId.toLowerCase() === wikiId.toLowerCase())
+  const previewKey = JSON.stringify([sync.id, sync.lastSuccess, layout, sameWiki ? [wikiId, rootPath] : null, generation])
+  const plan = generated?.key === previewKey ? generated.plan : undefined
+  const waiting = auth === 'entra' && !!projectId && !wikis.length && !wikiError
+  const canGenerate = !!sync.pages.length && !waiting && (!sameWiki || validRoot)
+  useEffect(() => {
+    if (!visible || plan || !canGenerate) return
+    let current = true
+    setPreviewError('')
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await workspace<WikiPlan>('generate', { layout, wikiId, root: rootPath })
+        if (!current) return
+        setGenerated({ key: previewKey, plan: result })
+        setPaths(result.pages.map(page => page.path).filter(path => !generated || paths.includes(path)))
+      } catch (e) {
+        if (current) setPreviewError(e instanceof Error ? e.message : String(e))
+      }
+    }, sameWiki ? 400 : 0)
+    return () => { current = false; window.clearTimeout(timer) }
+  }, [visible, previewKey, canGenerate, plan])
+  const target = { layout, paths, destinationId: projectId, wikiId, root: rootPath, snapshot: plan?.snapshot }
+  const destination = `${session.organization} / ${session.projects.find(p => p.id === projectId)?.name} / ${wikis.find(w => w.id === wikiId)?.name} ${rootPath}`
   return <div className="sync">
     <p>Source sync: {sync.state} · {sync.lastSuccess ? new Date(sync.lastSuccess).toLocaleString() : 'No complete snapshot'}</p>
     <button disabled={busy} onClick={refresh}>Refresh Status</button>
@@ -151,65 +189,71 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh }: Prop
     <fieldset disabled={busy}>
       <legend>Generate & preview</legend>
       <label>Template<select value={layout} onChange={e => {
-        reset(); setPlan(undefined); setLayout(e.target.value === 'full' ? 'full' : 'standard')
+        reset(); setGenerated(undefined); setLayout(e.target.value === 'full' ? 'full' : 'standard')
       }}><option value="standard">Standard · 9 sections</option><option value="full">Comprehensive · 19 sections</option></select></label>
-      <button className="primary" disabled={!sync.pages.length} onClick={generate}>Generate</button>
+      <button disabled={!canGenerate || (!plan && !previewError)} onClick={() => {
+        reset(); setGeneration(n => n + 1)
+      }}>Regenerate preview</button>
+      {!plan && canGenerate && (previewError ? <p role="alert">{previewError}</p> : <p role="status">Generating local preview…</p>)}
       {plan && <>
         <h3>Generated pages · {paths.length} of {plan.pages.length} selected</h3>
-        <p>Expand a page for Markdown. Selecting a page includes its parent pages. Topics without evidence are marked for review.</p>
+        <p><strong>This preview is generated automatically. It does not write to Azure DevOps.</strong>
+          {auth === 'entra' && ' Review publishing settings, compare changes, confirm the audience, then select Publish Now.'}</p>
+        <p>Expand a page for Markdown. Selecting a page includes its parents. Topics without evidence have only a heading.</p>
+        <p className="warning">Project Resources and Source Code include inventory beyond the selection, including names of unselected and previously visible resources. Only selected resources contribute detailed activity.</p>
         <div className="actions">
           <button onClick={() => { reset(); setPaths(plan.pages.map(p => p.path)) }}>Select All</button>
           <button onClick={() => { reset(); setPaths([]) }}>Unselect All</button>
         </div>
         <div className="scroll">{plan.pages.map(({ path, markdown }) => <div className="page-row" key={path}>
-          <input type="checkbox" aria-label={`Include ${path || root}`} checked={paths.includes(path)} onChange={e => {
+          <input type="checkbox" aria-label={`Include ${path || rootPath}`} checked={paths.includes(path)} onChange={e => {
             reset()
             const include = e.target.checked
             setPaths(plan.pages.map(p => p.path).filter(item => include
               ? paths.includes(item) || !item || item === path || path.startsWith(`${item}/`)
               : paths.includes(item) && !!path && item !== path && !item.startsWith(`${path}/`)))
           }}/>
-          <details><summary>{path || root}</summary><pre>{markdown}</pre></details>
+          <details><summary>{path || rootPath}</summary><pre>{markdown}</pre></details>
         </div>)}</div>
       </>}
     </fieldset>
     {auth !== 'entra' ? <p>Connect with Microsoft Entra ID to publish interactively.</p> :
-      <fieldset disabled={busy || sync.state !== 'completed' || !plan}>
+      <fieldset disabled={busy}>
         <legend>Publishing settings · {session.account.name}</legend>
         <label>Destination project<select value={projectId} onChange={e => {
-          reset(); setProject(e.target.value); setWikis([]); setWiki('')
+          reset(); setProject(e.target.value); setWikis([]); setWiki(''); setWikiError(''); setFinding(false)
         }}><option value="">Choose a project</option>{session.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-        <button disabled={!projectId} onClick={() => run(async () => {
-          reset(); setWikis([]); setWiki('')
-          const group = (await discover(projectId)).find(g => g.capability === 'documents')
-          if (!group?.ok) throw new Error(group?.message ?? 'Cannot list Wikis.')
-          if (!group.items.length) throw new Error('No visible destination Wikis.')
-          setWikis(group.items)
-        })}>Find Wikis</button>
-        <label>Destination Wiki<select value={wikiId} onChange={e => { reset(); setWiki(e.target.value) }}>
+        {finding && <p role="status">Finding destination Wikis…</p>}
+        {wikiError && <p role="alert">{wikiError} <button onClick={() => setAttempt(n => n + 1)}>Retry</button></p>}
+        {wikis.length === 1 && <p>Publishing to <strong>{wikis[0]!.name}</strong></p>}
+        {wikis.length > 1 && <label>Destination Wiki<select value={wikiId} onChange={e => { reset(); setWiki(e.target.value) }}>
           <option value="">Choose a Wiki</option>{wikis.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
-        </select></label>
-        <label>Dedicated root<input value={root} onChange={e => { reset(); setRoot(e.target.value) }}/></label>
-        <button disabled={!wikiId || !root || !paths.length} onClick={() => run(async () => {
+        </select></label>}
+        <label>Dedicated root page<input value={root} onChange={e => { reset(); setRoot(e.target.value) }}/></label>
+        {sameWiki && validRoot && <p>This Wiki is also a source. The preview excludes {rootPath} and all its child pages from source references.</p>}
+        <p>Publish Now creates this page inside the existing Wiki, not a new Wiki. Existing unmanaged pages are protected.</p>
+        {!validRoot && <p role="alert">Enter one page name, 1–71 characters. Start with a letter or digit and use only English letters, digits, spaces, hyphens or underscores.</p>}
+        {plan && !paths.length && <p>Select at least one page.</p>}
+        <button disabled={sync.state !== 'completed' || !plan || !wikiId || !validRoot || !paths.length} onClick={() => run(async () => {
           reset(); setReview(await workspace<Comparison>('compare', target))
         })}>Compare Changes</button>
         {review && <>
           <strong>{destination}</strong>
           <div className="scroll">{review.changes.map(change => <details key={change.path}>
-            <summary>{change.action} · {change.path || root}</summary>
+            <summary>{change.action} · {change.path || rootPath}</summary>
             <h4>Current</h4><pre>{change.before ?? 'New page'}</pre>
             <h4>Proposed</h4><pre>{plan?.pages.find(p => p.path === change.path)?.markdown}</pre>
           </details>)}</div>
-          <p>ADO checks your write permissions. Pages are written individually; a failure may leave earlier pages published.</p>
+          <p>Selected sibling pages will be ordered A–Z, including unchanged pages. ADO checks your write permissions. Pages are written individually; a failure may leave earlier pages published.</p>
           <label><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)}/> All destination readers may see this content.</label>
           <button className="primary" disabled={!approved} onClick={() => {
             if (!window.confirm(`Publish ${paths.length} pages to ${destination} as ${session.account.name}?`)) return
             void run(async () => {
               reset()
-              const result = await workspace<{ published: number; unchanged: number }>('write',
+              const result = await workspace<{ published: number; unchanged: number; moved: number }>('write',
                 { ...target, token: review.token, audienceApproved: approved })
-              setNotice(`${result.published} published · ${result.unchanged} unchanged`)
-              setPlan(await workspace<WikiPlan>('generate', { layout }))
+              setNotice(`${result.published} published · ${result.unchanged} unchanged · ${result.moved} reordered`)
+              setGenerated({ key: previewKey, plan: await workspace<WikiPlan>('generate', { layout, wikiId, root: rootPath }) })
             })
           }}>Publish Now</button>
         </>}

@@ -48,6 +48,23 @@ function fixture(t, count = 2) {
   return { state, read, save, bound }
 }
 
+test('upgrading a team board archives it and requires a new approval without losing other selections', async t => {
+  const { state, read, save } = fixture(t)
+  const old = await save([repo, board])
+  state.db.prepare('INSERT INTO schedule VALUES(1,?,?)').run(old.sync.id, '{}')
+  state.db.exec('DROP TABLE reportSettings; DROP TABLE resourceInventory; PRAGMA user_version=8')
+  state.reopen()
+  const upgraded = await read()
+  assert.equal(upgraded.retiredBoards, true)
+  assert.deepEqual(upgraded.selected, [repo])
+  assert.equal(upgraded.sync, undefined)
+  assert.equal(state.db.prepare('SELECT count(*) n FROM schedule').get().n, 0)
+  assert.equal(state.db.prepare("SELECT active FROM resourceBindings WHERE capability='workItems'").get().active, 0)
+  const reviewed = await save([repo], upgraded.revision)
+  assert.notEqual(reviewed.sync.id, old.sync.id)
+  assert.equal(reviewed.progress.total, 1)
+})
+
 test('selection verifies upstream visibility and isolates local projects, identities and resource kinds', async t => {
   const { state, read, save, bound } = fixture(t)
   await assert.rejects(save([repo, { ...repo, resourceId: 'missing' }]), { status: 403 })

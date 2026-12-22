@@ -4,7 +4,8 @@ import type { SyncStatus, SyncStep } from '../../shared'
 import { discovery, DiscoveryError, object } from './ado.ts'
 import { readBoundPage } from './connectors.ts'
 import { digest, importPage, streams, type Scope } from './imports.ts'
-import { outline, previews, publishPage } from './living-wiki.ts'
+import { orderPages, outline, previews, publishPage } from './living-wiki.ts'
+import { projectReports } from './reports.ts'
 import { connections, transaction } from './storage.ts'
 import type { SyncConfig } from './sync-config.ts'
 
@@ -94,8 +95,7 @@ export function syncStatus(db: DatabaseSync, id: string, config?: SyncConfig): S
       LEFT JOIN imports i ON i.bindingId=b.id AND i.current=1 AND (? IS NULL OR i.seen=?)
       WHERE b.projectId=? AND b.connectionId=? AND b.active=1 GROUP BY b.id ORDER BY v.name`)
       .all(scan, scan, project, connection).map(row => ({ name: String(row.name), count: Number(row.n) })) : [],
-    pages: ready || partial ? previews(db, project, connection,
-      scheduled && job.auth !== 'demo' ? config!.portal : 'http://127.0.0.1:8080/', partial ? Number(scan) : undefined) : []
+    pages: ready || partial ? previews(db, project, connection, partial ? Number(scan) : undefined) : []
   }
 }
 
@@ -268,8 +268,11 @@ export async function processSync(db: DatabaseSync, services: Services) {
       if (!bindings.every(b => visible.some(group => group.ok && group.capability === b.capability &&
           group.items.some(item => item.id === b.resourceId))))
         throw new DiscoveryError('Source visibility changed. Publishing stopped.', 403)
-      const generated = previews(db, project, connection, config.portal)
-      const pages = target.layout ? outline(generated, target.layout, config.portal) : generated
+      const generated = previews(db, project, connection)
+      const portal = new URL(config.portal)
+      portal.searchParams.set('project', project)
+      const pages = target.layout ? outline(generated, target.layout, portal.href, false,
+        projectReports(db, project, connection, undefined, bindings, started)) : generated
       const position = Number(job.pageIndex)
       const page = pages[position]
       if (!page) throw new DiscoveryError('Publication plan changed.', 409)
@@ -280,6 +283,7 @@ export async function processSync(db: DatabaseSync, services: Services) {
           state='queued',attempts=0,due=? WHERE id=?`).run(clock(), id)
         return true
       }
+      if (target.layout) await orderPages(remote, target, pages, active)
       publication = `${pages.length} pages verified · ${new Date(clock()).toISOString()}`
     }
     if (active()) db.prepare(`UPDATE syncJobs SET lease=NULL,expires=NULL,started=NULL,checkpoint=NULL,

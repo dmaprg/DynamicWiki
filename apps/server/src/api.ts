@@ -1,5 +1,6 @@
 import 'reflect-metadata'
-import { BadRequestException, Body, ConflictException, Controller, Get, HttpException, Module, Post } from '@nestjs/common'
+import { BadRequestException, Body, ConflictException, Controller, Get, HttpException, Module, Post, Req, Res } from '@nestjs/common'
+import { localAuth } from './local-auth'
 import { NestFactory } from '@nestjs/core'
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express'
 import { join } from 'node:path'
@@ -30,6 +31,7 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
   const current = () => startup ?? (credentials.reader ? savedConfig(db) : undefined)
   const hookKey = process.env.DYNAMICWIKI_HOOK_KEY
   delete process.env.DYNAMICWIKI_HOOK_KEY
+  const access = localAuth(db, port, key, hookKey)
   const manualRuns = new Set<Promise<void>>()
   let stopping = false
   db.exec(`UPDATE syncJobs SET state='failed',error='Manual sync interrupted. Select Sync now to retry.',
@@ -73,6 +75,22 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
   }
   @Controller('api')
   class Api {
+    @Post('auth/login')
+    login(@Body() body: unknown, @Res({ passthrough: true }) res: ServerResponse) {
+      return access.authenticate(body, res, false)
+    }
+
+    @Post('auth/password')
+    password(@Req() req: IncomingMessage, @Body() body: unknown, @Res({ passthrough: true }) res: ServerResponse) {
+      if (req.headers.authorization !== `Bearer ${key}`) throw new HttpException('Use the current console link.', 403)
+      return access.authenticate(body, res, true)
+    }
+
+    @Post('auth/logout')
+    logout(@Req() req: IncomingMessage, @Res({ passthrough: true }) res: ServerResponse) {
+      return access.logout(req, res)
+    }
+
     async onModuleDestroy() {
       stopping = true
       await Promise.all(manualRuns)
@@ -133,13 +151,29 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
       return discover('resources', body)
     }
 
+    @Post('report-settings')
+    reportSettings(@Body() body: unknown) {
+      if (!body || typeof body !== 'object' || !('days' in body) || typeof body.days !== 'number' ||
+          !Number.isInteger(body.days) || body.days < 1 || body.days > 36500)
+        throw new BadRequestException('Enter a whole number of days between 1 and 36500.')
+      db.prepare('UPDATE reportSettings SET days=? WHERE id=1').run(body.days)
+      return this.overview()
+    }
+
     @Get('overview')
     overview(): Overview {
       const user = owner()
       const { lastBeat, worker, version } = health()
       const jobs = db.prepare(`SELECT sum(state IN ('queued','running','retry')) pending, sum(state='failed') failed
         FROM (SELECT state FROM metadataJobs UNION ALL SELECT state FROM syncJobs)`).get()
-      return { worker, version, owner: user ? String(user) : null, projects: store.list(),
+      const last = db.prepare(`SELECT a.*, m.projectId FROM metadataJobs m JOIN adoScopes a USING(connectionId)
+        WHERE m.total>0 ORDER BY m.updatedAt DESC, m.rowid DESC LIMIT 1`).get()
+      const lastConnection: Overview['lastConnection'] = last && (last.auth === 'entra' || last.auth === 'pat' || last.auth === 'demo')
+        ? { auth: last.auth, organization: String(last.organization), instanceId: String(last.instanceId),
+            accountId: String(last.accountId), projectId: String(last.upstreamProject), localProjectId: String(last.projectId) }
+        : undefined
+      return { worker, version, owner: user ? String(user) : null, projects: store.list(), ...(lastConnection && { lastConnection }),
+        bottleneckDays: Number(db.prepare('SELECT days FROM reportSettings WHERE id=1').get()!.days),
         diagnostics: { port, uptime: Math.floor(process.uptime()), node: process.version, schema,
           bytes: Number(db.prepare('PRAGMA page_count').get()?.page_count) * Number(db.prepare('PRAGMA page_size').get()?.page_size),
           lastBeat, pending: Number(jobs?.pending), failed: Number(jobs?.failed), scheduled: !!current() } }
@@ -167,16 +201,7 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
   class App {}
   const app = await NestFactory.create<NestExpressApplication>(App, new ExpressAdapter(),
     { logger: ['error'], abortOnError: false })
-  app.use('/api', (req: IncomingMessage, res: ServerResponse, next: () => void) => {
-    res.setHeader('Cache-Control', 'no-store')
-    const expected = req.url === '/ado/hook' ? hookKey : key
-    if (!expected || req.headers.authorization !== `Bearer ${expected}`) {
-      res.writeHead(401, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ message: 'Open the current access link from the local console.' }))
-      return
-    }
-    next()
-  })
+  app.use('/api', access.middleware)
   app.useStaticAssets(join(__dirname, 'web'))
   await app.listen(port, '127.0.0.1')
   return app

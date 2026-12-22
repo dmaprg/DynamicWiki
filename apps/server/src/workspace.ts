@@ -3,8 +3,9 @@ import type { Comparison, RecordPage, WikiPlan } from '../../shared'
 import { DiscoveryError, object, parseTarget, type discovery } from './ado.ts'
 import { selection } from './bindings.ts'
 import { digest } from './imports.ts'
-import { inspectPage, outline, publishPage } from './living-wiki.ts'
+import { inspectPage, orderPages, outline, previews, publishPage } from './living-wiki.ts'
 import { transaction } from './storage.ts'
+import { projectReports } from './reports.ts'
 import { applyApproval } from './sync.ts'
 import { readConfig, type Publisher, type SyncConfig } from './sync-config.ts'
 
@@ -20,7 +21,7 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
   if (!object(body)) throw new DiscoveryError('Choose a saved selection.', 400)
   const { auth, organization } = parseTarget(body)
   const { action, accountId, instanceId } = body
-  const { sync, selected } = await selection(db, ado, body, false, settings.config)
+  const { sync, selected, groups: inventory } = await selection(db, ado, body, false, settings.config)
   if (!sync || sync.id !== body.selectionId || typeof accountId !== 'string' || typeof instanceId !== 'string')
     throw new DiscoveryError('Recheck the saved selection and source permissions.', 403)
   const id = sync.id
@@ -78,20 +79,29 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
   const { layout } = body
   if (!sync.pages.length || (layout !== 'standard' && layout !== 'full'))
     throw new DiscoveryError('Complete a scan and choose a template first.', 409)
-  const pages = outline(sync.pages, layout, settings.portal, sync.state !== 'completed')
-  const snapshot = digest(JSON.stringify([id, sync.lastSuccess, layout, pages]))
+  const { destinationId: projectId, wikiId, root, paths } = body
+  const sameWiki = typeof wikiId === 'string' && selected.some(s => s.capability === 'documents' &&
+    s.resourceId.toLowerCase() === wikiId.toLowerCase())
+  const validRoot = typeof root === 'string' && /^\/[a-z0-9][a-z0-9 _-]{0,70}$/i.test(root) && root === root.trim()
+  if (sameWiki && !validRoot) throw new DiscoveryError('Choose a dedicated root page.', 400)
+  const exclude = sameWiki && validRoot ? { wikiId, root } : undefined
+  const evidence = exclude ? previews(db, String(row.projectId), String(row.connectionId),
+    sync.state === 'completed' ? undefined : sync.started ?? undefined, exclude) : sync.pages
+  const portal = new URL(settings.portal)
+  portal.searchParams.set('project', String(row.projectId))
+  const reports = sync.state === 'completed'
+    ? projectReports(db, String(row.projectId), String(row.connectionId), inventory, selected) : undefined
+  const pages = outline(evidence, layout, portal.href, sync.state !== 'completed', reports)
+  const snapshot = digest(JSON.stringify([id, sync.lastSuccess, layout, exclude, pages]))
   if (action === 'generate') {
     const history = db.prepare('SELECT * FROM wikiHistory WHERE owner=? ORDER BY rowid DESC LIMIT 100').all(owner)
       .map(r => ({ time: Number(r.time), destination: String(r.destination), path: String(r.path), result: String(r.result) }))
     return { pages, snapshot, history } satisfies WikiPlan
   }
-  const { destinationId: projectId, wikiId, root, paths } = body
   if (auth !== 'entra' || sync.state !== 'completed' || body.snapshot !== snapshot ||
       !['compare', 'write'].includes(String(action)) || typeof projectId !== 'string' || typeof wikiId !== 'string' ||
-      !/^[a-z0-9-]+$/i.test(wikiId) || typeof root !== 'string' || !/^\/[a-z0-9][a-z0-9 _-]{0,70}$/i.test(root) ||
-      !Array.isArray(paths) || !paths.length || selected.some(s => s.capability === 'documents' &&
-        s.resourceId.toLowerCase() === wikiId.toLowerCase()))
-    throw new DiscoveryError('Use Entra, a completed snapshot and a dedicated destination outside the source Wikis.', 409)
+      !/^[a-z0-9-]+$/i.test(wikiId) || !validRoot || !Array.isArray(paths) || !paths.length)
+    throw new DiscoveryError('Use Entra, a current complete preview and a dedicated root page.', 409)
   const chosen = pages.filter(page => paths.includes(page.path))
   if (chosen.length !== paths.length || chosen.some(page => page.path &&
       !paths.includes(page.path.split('/').slice(0, -1).join('/'))))
@@ -120,5 +130,6 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
     const result = await publishPage(db, remote, owner, target, page, active, versions[index])
     if (result === 'published') published++
   }
-  return { published, unchanged: chosen.length - published }
+  const moved = await orderPages(remote, target, chosen, active)
+  return { published, unchanged: chosen.length - published, moved }
 }

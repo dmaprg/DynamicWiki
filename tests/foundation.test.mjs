@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -175,25 +176,88 @@ test('connection storage rejects inline authentication and persists only referen
   }
 })
 
+test('local password survives restart but browser sessions do not; reset requires console authorization', async t => {
+  const { start, stop } = await fixture(t)
+  let url = await start()
+  const password = randomUUID()
+  const post = (route, headers = {}, value = password) => fetch(new URL(`/api/auth/${route}`, url), {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: url.origin, 'x-dynamicwiki': 'local', ...headers },
+    body: JSON.stringify({ password: value })
+  })
+  assert.equal((await post('password')).status, 401)
+  assert.equal((await post('login')).status, 409)
+  const headers = { authorization: `Bearer ${url.hash.slice(1)}` }
+  assert.equal((await post('password', headers, '123')).status, 400)
+  assert.equal((await post('password', headers, '0123')).status, 201)
+  assert.equal((await post('login', {}, '0123')).status, 201)
+  assert.equal((await post('password', headers, 'a2b4')).status, 201)
+  assert.equal((await post('login', {}, 'a2b4')).status, 201)
+  const setup = await post('password', { authorization: `Bearer ${url.hash.slice(1)}` })
+  assert.equal(setup.status, 201)
+  const cookie = setup.headers.get('set-cookie')
+  assert.match(cookie, /HttpOnly; SameSite=Strict/)
+  const session = { cookie: cookie.split(';')[0] }
+  assert.equal((await post('password', session)).status, 401)
+  assert.equal((await post('logout', { ...session, origin: 'https://example.invalid' })).status, 401)
+  await stop()
+  url = await start()
+  assert.equal((await post('logout', session)).status, 401)
+  assert.equal((await post('login', {}, randomUUID())).status, 401)
+  assert.equal((await post('login')).status, 201)
+})
+
 test('first-run UI creates a project, saves two bindings and verifies worker completion', { skip: !process.env.DW_BROWSER }, async t => {
   const { start } = await fixture(t)
   const browser = await chromium.launch({ executablePath: process.env.DW_BROWSER })
   try {
-    const page = await browser.newPage()
+    const context = await browser.newContext()
+    const page = await context.newPage()
     page.setDefaultTimeout(6000)
-    await page.goto((await start()).href)
+    const url = await start()
+    const password = randomUUID()
+    await page.goto(url.href)
+    await page.getByLabel('Local password').fill(password)
+    await page.getByLabel('Confirm password').fill(password)
+    await page.getByText('Save password').click()
     await page.getByLabel('Display name').fill('Local admin')
     await page.getByText('Continue').click()
     await page.getByLabel('Project name').fill('Orchid')
     await page.getByText('Create project', { exact: true }).click()
     await page.getByText('Orchid').waitFor()
+    const tab = await page.context().newPage()
+    await tab.goto(url.origin)
+    await tab.getByText('Orchid').waitFor({ timeout: 6000 })
+    const other = await browser.newPage()
+    other.setDefaultTimeout(6000)
+    await other.goto(url.origin)
+    await other.getByLabel('Local password').fill(password)
+    await other.getByRole('button', { name: 'Sign in' }).click()
+    await other.getByText('Orchid').waitFor()
+    await tab.getByText('Sign out').click()
+    await page.getByLabel('Local password').waitFor()
+    await page.reload()
+    await page.getByLabel('Local password').fill(password)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await other.reload()
+    await other.getByText('Orchid').waitFor()
+    await other.close()
+    await tab.close()
     await page.getByText('System status').click()
     await page.getByText('Running').waitFor()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByText(/Saved threshold: 14 days/).waitFor()
+    await page.getByLabel('Unresolved days before a bottleneck').fill('21')
+    await page.getByRole('button', { name: 'Save settings' }).click()
+    await page.getByText(/Saved threshold: 21 days/).waitFor()
     await page.getByRole('button', { name: 'Connections' }).click()
     await page.getByText('Load sample').click()
     await page.getByText('Discover resources').click()
     await page.getByText('Customer API', { exact: true }).waitFor()
     await page.getByText('Customer Platform Wiki').waitFor()
+    const types = page.getByRole('article', { name: 'Work item types' })
+    assert.equal(await types.getByRole('checkbox', { checked: true }).count(), 4)
+    assert.equal(await types.getByRole('checkbox', { name: 'Bug' }).count(), 0)
+    await types.getByRole('button', { name: 'Unselect All' }).click()
     const repos = page.getByRole('article', { name: 'Repositories' })
     await repos.getByRole('checkbox', { name: 'Web portal' }).check()
     assert.equal(await repos.locator('li').first().innerText(), 'Web portal')
@@ -203,24 +267,13 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     await repos.getByRole('button', { name: 'Unselect All' }).click()
     assert.equal(await repos.getByRole('checkbox', { checked: true }).count(), 0)
     await page.getByRole('checkbox', { name: 'Customer API' }).check()
-    await page.getByRole('checkbox', { name: 'Stories' }).check()
+    await page.getByRole('checkbox', { name: 'Task', exact: true }).check()
     await page.getByText('Save Selection', { exact: true }).click()
     await page.getByText('Selection saved.', { exact: true }).waitFor()
-    for (let attempt = 0; attempt < 12; attempt++) {
-      await page.getByRole('button', { name: 'Refresh Status' }).click()
-      await page.getByText(/Metadata:/).waitFor()
-      if (await page.getByText(/completed.*2\/2/).count()) break
-      await new Promise(resolve => setTimeout(resolve, 150))
-    }
-    await page.getByText(/completed.*2\/2/).waitFor()
+    await page.getByText(/^Metadata: completed · 2\/2/).waitFor()
     assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 2)
-    for (let attempt = 0; attempt < 20; attempt++) {
-      await page.getByRole('button', { name: 'Refresh Status' }).click()
-      await page.getByText(/Living Wiki/).waitFor()
-      if (await page.getByText('Markdown preview').count()) break
-      await new Promise(resolve => setTimeout(resolve, 200))
-    }
     await page.getByText('Markdown preview').waitFor()
+    assert.equal(await types.getByRole('checkbox', { name: 'Bug' }).isChecked(), false)
     await page.locator('summary').filter({ hasText: 'Recent Changes' }).click()
     await page.locator('pre').filter({ hasText: 'Add export filters' }).waitFor()
     assert.equal(await page.getByText('Sync & Publish').count(), 0)
@@ -228,9 +281,22 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     await page.getByRole('row').filter({ hasText: 'Commits' }).getByRole('button').click()
     await page.getByRole('link', { name: 'Add export filters' }).waitFor()
     await page.getByRole('button', { name: 'Wiki', exact: true }).click()
-    await page.getByRole('button', { name: 'Generate', exact: true }).click()
-    await page.getByText(/Generated pages · 36 of 36/).waitFor()
-    await page.getByRole('button', { name: 'Connections' }).click()
+    await page.getByText(/Generated pages · 34 of 34/).waitFor()
+    const root = page.locator('.page-row').first()
+    await root.locator('summary').click()
+    const link = (await root.locator('pre').innerText()).match(/<([^>]+\?project=[^>]+)>/)
+    assert.ok(link)
+    const projectPage = await context.newPage()
+    await projectPage.goto(link[1])
+    await projectPage.getByRole('heading', { name: 'Orchid' }).waitFor({ timeout: 6000 })
+    await projectPage.getByText('2 selected resources').waitFor({ timeout: 6000 })
+    await projectPage.close()
+    await page.evaluate(() => localStorage.removeItem('dw:lastConnection'))
+    await page.reload()
+    await page.getByText('2 selected resources').waitFor()
+    await page.getByRole('button', { name: 'Connections', exact: true }).click()
+    await page.getByText('Markdown preview').waitFor()
+    assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 2)
     await page.getByRole('checkbox', { name: 'Web portal' }).check()
     await page.getByRole('button', { name: 'Projects', exact: true }).click()
     await page.getByText('2 selected resources').waitFor()
@@ -241,7 +307,7 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 3)
     await page.getByText('Discard Changes').click()
     assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 2)
-    await page.getByRole('checkbox', { name: 'Stories' }).uncheck()
+    await page.getByRole('checkbox', { name: 'Task', exact: true }).uncheck()
     assert.ok(await page.getByRole('radio', { name: 'Keep local history' }).isChecked())
     await page.getByText('Discard Changes').click()
     await page.getByRole('button', { name: 'Projects', exact: true }).click()
@@ -265,6 +331,76 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     assert.equal(await page.getByLabel(/Azure DevOps project/).inputValue(), 'last')
     assert.equal(await local.inputValue(), chosen)
     assert.match(await page.locator('aside').innerText(), /Local admin[\s\S]+Reader/)
+    const mockSelection = {
+      groups: [{ capability: 'sourceControl', ok: true, items: [{ id: 'repo', name: 'App' }] }],
+      selected: [{ capability: 'sourceControl', resourceId: 'repo' }], revision: 'saved',
+      sync: { id: 'manual', state: 'ready', scheduled: false, pages: [], steps: [], history: [] }
+    }
+    let checks = 0
+    await page.route('**/api/ado/selection', route => route.fulfill({ json: {
+      ...mockSelection, progress: { state: checks++ ? 'completed' : 'queued', total: 1, processed: 0, updatedAt: Date.now() }
+    } }))
+    await page.getByText('Discover resources').click()
+    const syncNow = page.getByRole('button', { name: 'Sync Now' })
+    await syncNow.waitFor()
+    assert.ok(await syncNow.isDisabled())
+    await page.getByText(/Ready to sync/).waitFor()
+    assert.ok(await syncNow.isEnabled())
+    await page.getByRole('checkbox', { name: 'App' }).uncheck()
+    assert.ok(await syncNow.isDisabled())
+    await page.getByText('Discard Changes').click()
+    assert.ok(await syncNow.isEnabled())
+    await page.route('**/api/ado/sources', route => route.fulfill({ json: [] }))
+    await page.route('**/api/ado/selection', route => route.fulfill({ json: {
+      ...mockSelection,
+      groups: [...mockSelection.groups, { capability: 'documents', ok: true, items: [{ id: 'one', name: 'Project.wiki' }] }],
+      selected: [...mockSelection.selected, { capability: 'documents', resourceId: 'one' }],
+      sync: { ...mockSelection.sync, state: 'completed', coverage: [], pages: [{ path: 'Overview', markdown: 'Preview' }] }
+    } }))
+    await page.reload()
+    await page.getByRole('button', { name: 'Connections', exact: true }).click()
+    await page.getByRole('heading', { name: 'Reader' }).waitFor()
+    assert.equal(await local.inputValue(), chosen)
+    assert.equal(await page.getByLabel(/Azure DevOps project/).inputValue(), 'last')
+    assert.ok(await page.getByRole('checkbox', { name: 'App' }).isChecked())
+    await page.route('**/api/ado/resources', route => route.fulfill({ json: [{
+      capability: 'documents', ok: true, items: route.request().postDataJSON().projectId === 'first'
+        ? [{ id: 'one', name: 'Project.wiki' }] : [{ id: 'two', name: 'Team' }, { id: 'three', name: 'Docs' }]
+    }] }))
+    const actions = []
+    await page.route('**/api/ado/workspace', route => {
+      const body = route.request().postDataJSON()
+      actions.push(body)
+      return route.fulfill({ json: body.action === 'generate'
+        ? { snapshot: 'snap', pages: [{ path: '', markdown: 'Preview' }], history: [] }
+        : { changes: [{ path: '', action: 'Create' }], token: 'review' } })
+    })
+    await page.getByRole('button', { name: 'Wiki', exact: true }).click()
+    await page.getByLabel('Dedicated root page').fill('New root')
+    await page.getByLabel('Destination project').selectOption('last')
+    await page.getByLabel('Destination Wiki').selectOption('three')
+    await page.getByLabel('Destination project').selectOption('first')
+    await page.getByText(/This Wiki is also a source.*New root/).waitFor()
+    assert.equal(await page.getByLabel('Destination Wiki').count(), 0)
+    const compare = page.getByRole('button', { name: 'Compare Changes' })
+    await page.getByText(/preview is generated automatically/).waitFor()
+    await compare.click()
+    const publish = page.getByRole('button', { name: 'Publish Now' })
+    await publish.waitFor()
+    assert.ok(await publish.isDisabled())
+    assert.ok(actions.slice(0, -1).every(a => a.action === 'generate'))
+    assert.equal(actions.at(-1).action, 'compare')
+    for (const action of actions.slice(-2)) {
+      assert.equal(action.root, '/New root')
+      assert.equal(action.wikiId, 'one')
+    }
+    await page.getByLabel(/All destination readers/).check()
+    assert.ok(await publish.isEnabled())
+    await page.getByLabel('Dedicated root page').fill('/Changed')
+    assert.equal(await publish.count(), 0)
+    await page.getByText(/preview is generated automatically/).waitFor()
+    assert.equal(actions.at(-1).root, '/Changed')
+    await page.getByRole('button', { name: 'Connections', exact: true }).click()
     await page.unroute('**/api/ado/test')
     await page.getByText('Personal access token').click()
     assert.equal(await page.getByLabel('Organization name or URL').inputValue(), 'https://dev.azure.com/bardydx')

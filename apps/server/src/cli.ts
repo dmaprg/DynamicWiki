@@ -146,7 +146,8 @@ async function main() {
   await once(ipc, 'listening')
   for (const signal of ['SIGINT', 'SIGTERM'] as const)
     process.on(signal, () => void stop().catch(fail))
-  console.log(`DynamicWiki ${version} | ${home}\nLocal administrator: http://127.0.0.1:${port}/#${key}`)
+  console.log(`DynamicWiki ${version} | ${home}\nSign in: http://127.0.0.1:${port}/` +
+    `\nPrivate password setup/reset: http://127.0.0.1:${port}/#${key}`)
 }
 
 function fail(error: unknown): never {

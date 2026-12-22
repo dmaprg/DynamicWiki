@@ -5,29 +5,31 @@ import { DiscoveryError, object } from './ado.ts'
 import { digest, type Remote } from './imports.ts'
 import type { Publisher } from './sync-config.ts'
 
-function escape(value: string) {
-  return value.replace(/[\r\n]+/g, ' ').replace(/[\\`*_{}[\]()<>!|#@~]/g, '\\$&')
-}
+import { escape, type projectReports } from './reports.ts'
 
-export function previews(db: DatabaseSync, project: string, connection: string, portal: string, scan?: number): WikiPreview[] {
-  const resources = db.prepare(`SELECT b.id,b.capability,v.name FROM resourceBindings b
+export function previews(db: DatabaseSync, project: string, connection: string, scan?: number,
+                         exclude?: { wikiId: string; root: string }): WikiPreview[] {
+  const resources = db.prepare(`SELECT b.id,b.capability,b.resourceId,v.name FROM resourceBindings b
     JOIN metadataVersions v ON v.bindingId=b.id AND v.version=b.currentVersion
     WHERE projectId=? AND connectionId=? AND b.active=1 ORDER BY v.name,b.id`).all(project, connection)
-  const records = db.prepare(`SELECT externalId,title,url,occurredAt FROM imports
-    WHERE bindingId=? AND current=1 AND kind=? AND (? IS NULL OR seen=?) ORDER BY occurredAt DESC,externalId LIMIT 50`)
-  const count = db.prepare('SELECT count(*) AS n FROM imports WHERE bindingId=? AND current=1 AND kind=? AND (? IS NULL OR seen=?)')
+  const filter = `FROM imports WHERE bindingId=? AND current=1 AND kind=? AND (? IS NULL OR seen=?)
+    AND (? IS NULL OR instr(lower(title) || '/', lower(?) || '/') <> 1)`
+  const records = db.prepare(`SELECT externalId,title,url,occurredAt ${filter} ORDER BY occurredAt DESC,externalId LIMIT 50`)
+  const count = db.prepare(`SELECT count(*) AS n ${filter}`)
   const pages: WikiPreview[] = []
   function add(path: string, title: string, body: string) {
-    pages.push({ path, markdown: `# ${title}\n\n> ${scan ? 'Incomplete scan · do not publish' : 'DynamicWiki managed snapshot · selected resources only'}\n\n${body}` +
-      `\n\n---\n\n[Open DynamicWiki Web App](<${portal}>)` })
+    pages.push({ path, markdown: `# ${title}\n\n> ${scan ? 'Incomplete scan · do not publish' : 'DynamicWiki managed snapshot · selected resources only'}\n\n${body}` })
   }
   const index: string[] = []
   const pipelines: string[] = []
   for (const row of resources) {
     const name = escape(String(row.name))
-    const total = (kind: string) => Number(count.get(row.id!, kind, scan ?? null, scan ?? null)?.n)
+    const root = exclude && row.capability === 'documents' &&
+      String(row.resourceId).toLowerCase() === exclude.wikiId.toLowerCase() ? exclude.root : null
+    const params = (kind: string) => [row.id!, kind, scan ?? null, scan ?? null, root, root]
+    const total = (kind: string) => Number(count.get(...params(kind))?.n)
     const links = (kind: string) => {
-      const lines = records.all(row.id!, kind, scan ?? null, scan ?? null).map(r =>
+      const lines = records.all(...params(kind)).map(r =>
         `- [${escape(String(r.title))}](<${r.url}>)${r.occurredAt ? ` · ${r.occurredAt}` : ''}`)
       if (!lines.length) return 'No records in this snapshot.'
       if (total(kind) > lines.length) lines.push(`\nShowing ${lines.length} of ${total(kind)}.`)
@@ -56,7 +58,8 @@ export function previews(db: DatabaseSync, project: string, connection: string, 
 
 declare const DW_OUTLINES: string[]
 
-export function outline(pages: WikiPreview[], layout: Layout, portal: string, partial = false): WikiPreview[] {
+export function outline(pages: WikiPreview[], layout: Layout, portal: string, partial = false,
+                        reports?: ReturnType<typeof projectReports>): WikiPreview[] {
   const full = layout === 'full'
   const source = typeof DW_OUTLINES === 'undefined'
     ? readFileSync(`docs/STATIC-WIKI-${full ? 'FULL' : 'MVP'}.md`, 'utf8')
@@ -66,18 +69,16 @@ export function outline(pages: WikiPreview[], layout: Layout, portal: string, pa
   const parents: string[] = []
   const resources = pages.find(p => p.path === 'Project Resources')!
   const repositories = pages.filter(p => /^Repository [^/]+$/.test(p.path))
-  const repositorySummary = repositories.map(p => p.markdown.split('\n\n---\n\n')[0]!.replace(/^# /, '## ')).join('\n\n')
   const files = pages.filter(p => p.path.endsWith('/Structure')).map(p => p.markdown).join('\n')
   const stack = [['.NET', /\.csproj|\.sln/i], ['Node.js', /package\.json/i], ['Docker', /Dockerfile/i],
     ['Python', /pyproject\.toml|requirements\.txt/i], ['Java', /pom\.xml|build\.gradle/i]] as const
   const indicators = stack.filter(([, pattern]) => pattern.test(files)).map(([name]) => name)
   const sections = tree.split(/\r?\n/).filter(line => /^[├└]── 📁/.test(line))
     .map(line => `- ${line.slice(7)}`).join('\n')
-  const footer = `\n\n---\n\n[Open DynamicWiki Web App](<${portal}>)`
   function add(path: string, title: string, body: string) {
-    result.push({ path, markdown: `# ${title}\n\n> ${partial ? 'Incomplete scan · do not publish' : 'DynamicWiki · selected sources'}\n\n${body}${footer}` })
+    result.push({ path, markdown: `# ${title}${partial ? '\n\n> Incomplete scan · do not publish' : ''}${body ? `\n\n${body}` : ''}` })
   }
-  add('', 'DynamicWiki', sections)
+  add('', 'DynamicWiki', `${sections}\n\n[Open this project in DynamicWiki](<${portal}>)`)
   let repoDepth = 0
   for (const line of tree.split(/\r?\n/)) {
     const match = /^((?:[ │]   )*)[├└]── (.+)$/.exec(line)
@@ -85,6 +86,7 @@ export function outline(pages: WikiPreview[], layout: Layout, portal: string, pa
     const depth = match[1]!.length / 4
     if (depth < repoDepth) repoDepth = 0
     const title = match[2]!.replace(/^\p{Extended_Pictographic} /u, '').replace(/^[^\x00-\x7F]+ /, '')
+    if (title === 'Open DynamicWiki Web App' || title === 'Search Project Knowledge') continue
     parents.length = depth
     if (title === '[Repository Name]' && repositories.length) {
       repoDepth = depth + 1
@@ -98,26 +100,72 @@ export function outline(pages: WikiPreview[], layout: Layout, portal: string, pa
         const suffix = /^(Directory )?Structure$/.test(title) ? '/Structure' :
           /^(Recent Changes|Change Summary)$/.test(title) ? '/Recent Changes' : ''
         const evidence = pages.find(p => p.path === repo.path + suffix)
-        if (evidence && (title === '[Repository Name]' || /^(Repository )?Summary$/.test(title) ||
+        if (evidence && (/^(Repository )?Summary$/.test(title) ||
             (suffix && depth === repoDepth))) result.push({ ...evidence, path: location })
-        else add(location, `${name} · ${title}`, 'No verified evidence for this topic in the imported snapshot. Review required.')
+        else add(location, title === '[Repository Name]' ? name : `${name} · ${title}`, '')
       }
       continue
     }
-    const evidence = /Project Resources|Project Summary|Project Introduction|Project Scope|Component Index|Repositories|Repository Setup|System Overview/.test(title)
-      ? [resources] : /Pipeline Index|Build and Test|Build Status|Build History|Delivery Evidence|Current (Project )?Status/.test(title)
-        ? pages.filter(p => p.path === 'Pipeline Index')
-        : /Related Resources|Documentation|References/.test(title) ? pages.filter(p => p.path.startsWith('Wiki '))
-          : /Progress Summary|Requirements Overview|Sprint Status|Boards|Work Items/.test(title)
-            ? pages.filter(p => p.path.startsWith('Board ')) : []
-    const content = evidence.map(p => p.markdown.split('\n\n---\n\n')[0]!.replace(/^# /, '## ')).join('\n\n')
-    const derived = /Technology Stack|Development Setup|Development Prerequisites/.test(title) && indicators.length
-      ? `File indicators in the sampled repository paths: ${indicators.join(', ')}. Verify versions and prerequisites before setup.`
-      : /Source Code|System Overview|Component Index|Change Summary/.test(title) ? repositorySummary : ''
-    add(path, title, derived || content || (depth === 0 && /^\d\d\./.test(title)
-      ? 'Browse the child pages for this section.' : 'No verified evidence for this topic in the imported snapshot. Review required.'))
+    let content = ''
+    switch (title) {
+      case 'Project Resources': content = reports?.resources ?? resources.markdown; break
+      case 'Current Status': case 'Current Project Status': content = reports?.status ?? ''; break
+      case 'Progress Summary': case 'Project Progress': content = reports?.progress ?? ''; break
+      case 'Bottlenecks': case 'Workflow Bottlenecks': content = reports?.bottlenecks ?? ''; break
+      case '04. Source Code': case '05. Source Code': content = reports?.source ?? ''; break
+      case 'Pipeline Index': case 'Pipeline Overview':
+        content = pages.find(p => p.path === 'Pipeline Index')?.markdown.split('\n\n').slice(2).join('\n\n') ?? ''
+        break
+      case 'Related Resources': case 'Related Wiki Pages':
+        content = pages.filter(p => p.path.startsWith('Wiki ')).map(p => p.markdown.replace(/^# /, '## ')).join('\n\n')
+        break
+      case 'Technology Stack':
+        if (indicators.length) content = `File indicators in sampled repository paths: ${indicators.join(', ')}.`
+    }
+    add(path, title, content)
   }
   return result
+}
+
+export async function orderPages(get: Remote, target: Publisher, pages: WikiPreview[], active: () => boolean) {
+  const api = `${target.projectId}/_apis/wiki/wikis/${target.wikiId}`
+  const groups = new Map<string, string[]>()
+  for (const page of pages) {
+    if (!page.path) continue
+    const path = `${target.root}/${page.path}`
+    const parent = path.slice(0, path.lastIndexOf('/'))
+    const siblings = groups.get(parent) ?? []
+    siblings.push(path)
+    groups.set(parent, siblings)
+  }
+  let moved = 0
+  for (const [parent, siblings] of groups) {
+    if (siblings.length < 2) continue
+    siblings.sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }))
+    const conflict = () => new DiscoveryError(`Pages published, but could not verify order under ${parent}. Compare again.`, 409)
+    async function read() {
+      const { data } = await get(`${api}/pages?path=${encodeURIComponent(parent)}&recursionLevel=oneLevel`)
+      if (!object(data) || data.path !== parent || !Array.isArray(data.subPages)) throw conflict()
+      const ordered = data.subPages.flatMap((row: unknown) => {
+        if (!object(row) || typeof row.path !== 'string' || !siblings.includes(row.path)) return []
+        if (typeof row.order !== 'number' || !Number.isSafeInteger(row.order)) throw conflict()
+        return [{ path: row.path, order: row.order }]
+      }).sort((a, b) => a.order - b.order)
+      if (ordered.length !== siblings.length || new Set(ordered.map(r => r.path)).size !== siblings.length) throw conflict()
+      return ordered
+    }
+    let ordered = await read()
+    for (const [index, path] of siblings.entries()) {
+      if (ordered[index]!.path === path) continue
+      if (!active()) throw conflict()
+      await get(`${api}/pagemoves`, undefined, { path, newPath: path, newOrder: ordered[index]!.order })
+      moved++
+      ordered = await read()
+      if (ordered[index]!.path !== path) throw conflict()
+    }
+    if (ordered.some((r, i) => r.path !== siblings[i])) throw conflict()
+  }
+  return moved
 }
 
 export async function inspectPage(db: DatabaseSync, get: Remote, owner: string, target: Publisher,

@@ -4,6 +4,7 @@ import type { ProjectSource, Selection, SelectionItem } from '../../shared'
 import { DiscoveryError, object, parseTarget, type discovery } from './ado.ts'
 import { isReadCapability } from './connectors.ts'
 import { enqueueMetadata } from './jobs.ts'
+import { observeInventory } from './reports.ts'
 import { connections, transaction } from './storage.ts'
 import { refresh, syncStatus } from './sync.ts'
 import type { SyncConfig } from './sync-config.ts'
@@ -74,10 +75,10 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
       if (!('revision' in body) || body.revision !== revision(last?.id, previous))
         throw new DiscoveryError('Selection changed elsewhere. Rediscover resources.', 409)
       const same = previous.length === requested.size && previous.every(b => requested.has(key(b)))
-      if (same && last && last.total === previous.length && last.state === 'failed') {
+      if (same && last && last.total === previous.length && last.state === 'failed' && previous.length) {
         db.prepare(`UPDATE metadataJobs SET state='queued',attempts=0,error=NULL,availableAt=0
           WHERE id=?`).run(String(last.id))
-      } else if (!same || !last || last.total !== previous.length) {
+      } else if (!same || !last || last.total !== previous.length || last.state === 'failed') {
         const stage = db.prepare('UPDATE resourceBindings SET pendingName=? WHERE id=?')
         const remove = db.prepare('deleteHistory' in body && body.deleteHistory === true
           ? 'DELETE FROM resourceBindings WHERE id=?'
@@ -103,11 +104,13 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
         enqueueMetadata(db, localProjectId, connectionId, Date.now())
       }
     }
+    observeInventory(db, connectionId, groups)
     const bindings = existing()
     const selected = bindings.filter(item => visible.has(key(item)))
       .map(({ capability, resourceId }) => ({ capability, resourceId }))
     const job = current.get(localProjectId, connectionId)
-    const verified = job && selected.length === bindings.length && Number(job.total) === selected.length
+    const retiredBoards = job?.state === 'failed' && job.total === 0
+    const verified = job && !retiredBoards && selected.length === bindings.length && Number(job.total) === selected.length
     const id = String(job?.id)
     if (job && !verified && !action) {
       db.prepare(`UPDATE syncJobs SET state='failed',lease=NULL,expires=NULL,publish=0,
@@ -145,6 +148,7 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
     const sync = verified ? syncStatus(db, id, config) : undefined
     return {
       groups, selected, revision: revision(job?.id, bindings),
+      retiredBoards,
       ...(sync && { sync }),
       progress: verified ? {
         state: String(job.state), processed: Number(job.processed), total: Number(job.total),
@@ -168,7 +172,7 @@ export async function projectSources(db: DatabaseSync, ado: ReturnType<typeof di
       WHERE b.projectId=m.projectId AND b.connectionId=m.connectionId AND b.active=1)`)
     .all(auth, organization, session.account.id, session.instanceId)
   const sources: ProjectSource[] = []
-  const labels = { sourceControl: 'Repository', documents: 'Wiki', pipelines: 'Pipeline', workItems: 'Board' }
+  const labels = { sourceControl: 'Repository', documents: 'Wiki', pipelines: 'Pipeline', workItems: 'Work item type' }
   for (const row of scopes) {
     const project = session.projects.find(item => item.id === row.upstreamProject)
     const localId = String(row.projectId)

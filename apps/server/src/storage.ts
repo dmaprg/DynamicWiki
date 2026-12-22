@@ -112,6 +112,25 @@ const migrations = [
   CREATE TABLE schedule (
     slot INTEGER PRIMARY KEY CHECK(slot=1), job TEXT NOT NULL REFERENCES syncJobs(id) ON DELETE CASCADE,
     settings TEXT NOT NULL
+  ) STRICT;`,
+  `CREATE TABLE localAdmin (
+    id INTEGER PRIMARY KEY CHECK(id=1), salt BLOB NOT NULL, verifier BLOB NOT NULL
+  ) STRICT;`,
+  `UPDATE metadataJobs SET state='failed', total=0, processed=0, lease=NULL, expiresAt=NULL,
+    error='Team boards retired. Review project work item types and save again.'
+    WHERE EXISTS (SELECT 1 FROM resourceBindings b WHERE b.projectId=metadataJobs.projectId
+      AND b.connectionId=metadataJobs.connectionId AND b.active=1 AND b.capability='workItems');
+  DELETE FROM syncJobs WHERE id IN (SELECT id FROM metadataJobs WHERE state='failed' AND total=0);
+  UPDATE resourceBindings SET active=0,pendingName=NULL WHERE capability='workItems'
+    AND connectionId IN (SELECT connectionId FROM adoScopes);`,
+  `CREATE TABLE reportSettings (
+    id INTEGER PRIMARY KEY CHECK(id=1), days INTEGER NOT NULL CHECK(days BETWEEN 1 AND 36500)
+  ) STRICT;
+  INSERT INTO reportSettings VALUES(1,14);
+  CREATE TABLE resourceInventory (
+    connectionId TEXT NOT NULL REFERENCES adoScopes(connectionId), capability TEXT NOT NULL,
+    resourceId TEXT NOT NULL, name TEXT NOT NULL, visible INTEGER NOT NULL, changed INTEGER,
+    PRIMARY KEY(connectionId,capability,resourceId)
   ) STRICT;`
 ]
 export const schema = migrations.length
@@ -147,6 +166,11 @@ export function checkDatabase(db: DatabaseSync, restoring = false) {
     db.prepare('SELECT target, digest, etag FROM publications LIMIT 0').all()
   }
   if (version >= 6) db.prepare('SELECT active FROM resourceBindings LIMIT 0').all()
+  if (version >= 8) db.prepare('SELECT salt,verifier FROM localAdmin LIMIT 0').all()
+  if (version >= 10) {
+    db.prepare('SELECT days FROM reportSettings').get()
+    db.prepare('SELECT connectionId,capability,resourceId,name,visible,changed FROM resourceInventory LIMIT 0').all()
+  }
   if (version >= 7) {
     db.prepare('SELECT job,binding,kind,state,error FROM syncSteps LIMIT 0').all()
     db.prepare('SELECT job,settings FROM schedule LIMIT 0').all()

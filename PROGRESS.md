@@ -1,6 +1,6 @@
 # DynamicWiki — 项目进度与开发交接
 
-最后更新：2026-12-18 · 开发分支 `dev` · M2 进行中 · 最近标签 `M2.5_Bindings_and_Jobs` · 应用版本 `0.2.0-preview.5`（本机预览）
+最后更新：2026-12-21 · 开发分支 `dev` · M2 进行中 · 最近标签 `M2.5_Bindings_and_Jobs` · 应用版本 `0.2.0-preview.10`（本机预览）
 
 **接手结论：M2.6–M2.8 已有离线验证的本机预览实现，不等于真实环境验收。** 下一步先用模拟来源验证大项目分页、历史范围和读者撤权策略。仅允许离线测试；未经另行授权不要连接真实 ADO、启用后台身份或写入 Wiki。见[试用说明](docs/DEPLOYMENT.md#living-wiki)。
 
@@ -36,7 +36,7 @@ pnpm start
 - 已有工作树先查看本地修改，勿覆盖。开发基于最新 `dev`；仅重现首个里程碑时用 `git switch --detach M1_Foundation`，不要在分离 HEAD 上继续正常开发。
 - Windows 若 PowerShell 禁止运行脚本，可用 `pnpm.cmd`；没有全局 pnpm 可将 `pnpm` 换为 `npx.cmd -y pnpm@10.30.3`。无需改变系统执行策略。
 - `pnpm test` 会先做类型检查和构建。单独构建用 `pnpm build`。`pnpm start` 启动**上一次构建**，源码修改后要重新构建。第二个终端在相同目录运行 `pnpm cli status`、`pnpm cli doctor`、`pnpm cli stop`。
-- 打开启动终端打印的完整私有链接，设置显示名并创建项目。显示名不是密码；链接赋予本次运行的管理员权限。不要将链接、凭据或数据库写入 Git、日志、截图或 Agent 提示词。
+- 首次设置或重置密码用启动终端的完整私有链接，日常直接打开 `http://127.0.0.1:8080/` 登录。显示名不是密码；链接赋予本次运行的管理员权限。不要将链接、凭据或数据库写入 Git、日志、截图或 Agent 提示词。
 - 默认回环端口 8080，`DYNAMICWIKI_PORT` 可改。开发数据默认位于 `.dynamicwiki`，ZIP 默认位于解压目录的 `data`，可用 `DYNAMICWIKI_HOME` 指定同一绝对路径。Git 克隆不带本地数据。换机需先停机备份，恢复到空目录，见[部署手册](docs/DEPLOYMENT.md)。
 - `pnpm run package` 在 `release` 生成两个 ZIP 和校验文件。编译产物、依赖和运行数据不入库。运行发行包无需 Python、Node.js 或外部数据库。
 
@@ -47,7 +47,7 @@ pnpm start
 | [工程脚本](package.json)、[工作区](pnpm-workspace.yaml)、[编译配置](tsconfig.json) | pnpm 管理应用和独立打包依赖；锁文件随代码提交。 |
 | [启动器](apps/server/src/cli.ts) | 解析目录与端口、SQLite 独占锁、启动 API 与 Worker、本机 IPC 管理、停机备份恢复。已有 `start/status/stop/doctor/version/backup/restore`。 |
 | [API](apps/server/src/api.ts)、[共享类型](apps/shared.ts) | NestJS 提供 `GET /api/overview`、`POST /api/setup`、`POST /api/projects`。当前仅本机管理员，无团队身份或上游权限验证。 |
-| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 7：增加分项同步进度、同步与发布历史及定时设置。迁移按顺序追加，不能改写已有版本。 |
+| [存储](apps/server/src/storage.ts) | `node:sqlite`，schema 10：新增报告阈值与资源可见性记录。迁移按顺序追加，不能改写已有版本。 |
 | [导入](apps/server/src/imports.ts)、[同步](apps/server/src/sync.ts)、[模板与发布](apps/server/src/living-wiki.ts) | 按已保存选择同步，自动轮询、事件提示和手动触发；离线样例与真实身份隔离。源 Wiki 仅作链接。 |
 | [只读连接器](apps/server/src/connectors.ts) | 按能力读取绑定资源，校验页范围、区分错误并附加稳定来源身份。模拟实现仅在测试中。 |
 | [ADO 发现](apps/server/src/ado.ts)、[Connections 页面](apps/web/src/connections.tsx) | 只读试连、发现与一次性同步，跨页面保留选择。Projects 按身份核验来源；System status 显示本机诊断。独立离线示例；PAT 从启动环境读取，Entra 使用 Azure CLI。 |
@@ -79,7 +79,7 @@ pnpm start
 | [ ] M2.3 验收 | 可访问 ADO 的设备 | 分别验证 Azure CLI / PAT、身份及项目、资源组权限、空列表与失败提示。不要在交接记录中保存访问链接或凭据。 |
 | [x] M2.4 | M2.2、M2.3 | 四类绑定、项目范围核验、未选资源拒绝、身份变化、撤权与未知权限的模拟测试。R03、R05 前置，不等同于搜索权限验收。 |
 | [x] M2.5 | M2.2 | 元数据持久任务、租约、重试、检查点和进度。对象、版本、后续工作和检查点同事务提交；测试重启和重放。R04 前置。 |
-| [~] M2.6 | M2.4、M2.5 | 已实现提交、PR、文件路径、看板修订、Wiki 链接、流水线定义和运行历史。模拟验证跨页重启、去重及覆盖时间。待核对真实团队映射、大清单和历史窗口。 |
+| [~] M2.6 | M2.4、M2.5 | 已实现提交、PR、文件路径、项目级工作项类型与修订、Wiki 链接、流水线定义和运行历史。模拟验证跨页重启、去重及覆盖时间。待核对真实项目类型、大清单和历史窗口。 |
 | [~] M2.7 | M2.6 | 已实现重叠轮询、全量对账、事件提示去重、退避与失权暂停。缺失只移出当前覆盖，不判为删除。真实事件投递、多用户授权和确定删除仍待验收。 |
 | [~] M2.8 | M2.6、M2.7 | 已实现资源、仓库概况/结构/变化、流水线索引、看板和 Wiki 链接模板，手动及定时刷新，独立发布身份、版本保护和超时核对。读者范围仅管理员确认；自动 ACL 验证和真实联调待完成。 |
 | [~] M2.9 | M2.6 | 分项进度、部分预览、记录分页、错误定位、重试、资源批量选择与摘要。待真实大项目验收。 |
@@ -104,6 +104,12 @@ pnpm start
 **未排期：** 其他厂商连接器、部门分组、更多安装渠道、可选 Python 预测分析、代码结构与文档漂移分析、决策史、影响分析和知识缺口提示。先验证需求，不提前创建空模块。
 
 ## 5. 验证记录与复现
+
+2026-12-21，preview.10：40 项离线测试通过，包括项目入口、报告阈值、状态转换、资源可见性与同级页升序。实际 ADO 排序待验收。未向真实 ADO 发布。
+
+2026-12-21，preview.8：类型检查、构建和 37 项离线测试通过。Edge 验证刷新恢复选择、单目标自动选择、多 Wiki 切换及修改根页后重新比较。未向真实 ADO 发布。
+
+2026-12-21，preview.7：类型检查、构建和 37 项离线测试通过，包括本机密码、Edge 多标签登录、资源默认选择与同步更新、看板归档、项目级 WIQL 分页和空结果。未连接真实 ADO 或写入 Wiki。
 
 2026-12-18，preview.5：类型检查和构建通过，28 项测试通过（含旧 404 检查点恢复、部分同步、重试、模拟 Entra 发布与拒绝、定时配置）。沙箱拒绝回环连接，3 项本地 HTTP 测试与浏览器流程待复测。两套 ZIP 校验通过，Windows 启动器版本已核验。未连接真实 ADO、未写入 Wiki、未运行 Linux。
 

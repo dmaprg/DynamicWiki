@@ -62,7 +62,7 @@ export async function importPage(scope: Scope, request: ReadRequest, through: st
       : { ok: true, records: list, complete: false, nextCursor: next, coveredThrough: null }
   }
   if (scope.auth === 'demo') {
-    const url = `https://example.invalid/${id}/${partition}`
+    const url = `https://example.invalid/${encodeURIComponent(id)}/${partition}`
     switch (partition) {
       case 'commit':
         if (!cursor) {
@@ -73,7 +73,7 @@ export async function importPage(scope: Scope, request: ReadRequest, through: st
         break
       case 'pullRequest': add('pullRequest', 42, 'Export filters (completed)', url); break
       case 'file': add('file', '/src/export.ts', '/src/export.ts', url); break
-      case 'workItem': add('workItem', 12, 'Export orders (Active)', url, '2026-01-01', 2); break
+      case 'workItem': add('workItem', id, `${id.slice(4)} · Export orders (Active)`, url, '2026-01-01', 2); break
       case 'page': add('page', 1, 'Onboarding', url); break
       case 'pipeline': add('pipeline', id, 'Customer CI', url); break
       case 'run': add('run', 17, 'Build 17: succeeded', url, '2026-01-02'); break
@@ -81,13 +81,20 @@ export async function importPage(scope: Scope, request: ReadRequest, through: st
     }
     return page()
   }
-  if (!get || !/^[a-z0-9-]+$/i.test(id)) invalid()
+  if (!get || (partition !== 'workItem' && !/^[a-z0-9-]+$/i.test(id))) invalid()
   const prefix = `${project}/_apis/`
   const repo = `git/repositories/${id}`
   const git = `${root}/_git/${id}`
   const limit = 100
-  async function fetchPage(path: string, continuation?: string) {
-    const result = await get!(prefix + path, continuation)
+  async function fetchPage(path: string, continuation?: string, operation?: string, query?: string) {
+    let result
+    try {
+      result = await get!(prefix + path, continuation, query ? { query } : undefined)
+    } catch (error) {
+      if (operation && error instanceof DiscoveryError)
+        throw new DiscoveryError(`${operation}: ${error.message}`, error.status, error.retryAfterMs)
+      throw error
+    }
     if (!object(result.data)) invalid()
     return { data: result.data, next: result.next }
   }
@@ -154,39 +161,49 @@ export async function importPage(scope: Scope, request: ReadRequest, through: st
     return page()
   }
   if (partition === 'workItem') {
-    // Resolve the selected default-team backlog, never substitute a project-wide WIQL query.
-    const { data: board } = await fetchPage(`work/boards/${id}`)
-    const levels = await fetchPage('work/backlogs')
-    const matches = items(levels.data.value).filter(level => level.name === text(board.name))
-    if (board.id !== id || levels.next || matches.length !== 1)
-      throw new DiscoveryError('Cannot establish a unique backlog for this board.', 403)
-    const backlog = await fetchPage(`work/backlogs/${encodeURIComponent(text(matches[0]!.id))}/workItems`)
-    if (backlog.next) invalid()
-    const ids = [...new Set(items(backlog.data.workItems).map(row => {
-      if (!object(row.target)) invalid()
-      return text(row.target.id)
-    }))].sort()
-    const maximum = matches[0]!.workItemCountLimit
-    if (typeof maximum === 'number' && maximum > 0 && ids.length >= maximum)
-      throw new DiscoveryError('Backlog limit reached. Cannot verify complete coverage.', 422)
-    if (!ids.length) return page()
-    const membership = digest(JSON.stringify(ids))
-    const [item, skip, snapshot] = cursor?.split(':') ?? [ids[0], '0', membership]
-    if (!item || !ids.includes(item) || !/^\d+$/.test(item) || !skip || !/^\d+$/.test(skip))
-      throw new DiscoveryError('Board membership changed. Start a new scan.', 409)
-    if (snapshot !== membership) throw new DiscoveryError('Board membership changed. Start a new scan.', 409)
-    const { data, next } = await fetchPage(`wit/workitems/${item}/revisions?$top=${limit}&$skip=${skip}`)
+    if (!id.startsWith('wit:')) throw new DiscoveryError('Select project work item types and save again.', 422)
+    const type = text(id.slice(4))
+    const quote = type.includes("'") ? '"' : "'"
+    if (type.includes(quote) || /[\r\n]/.test(type)) invalid()
+    // Query one ordered batch of IDs, then checkpoint each revision page independently.
+    const resume: unknown = cursor ? JSON.parse(cursor) : { after: 0, ids: [], skip: 0, more: true }
+    if (!object(resume) || !Array.isArray(resume.ids) || typeof resume.more !== 'boolean' ||
+        typeof resume.after !== 'number' || !Number.isSafeInteger(resume.after) || resume.after < 0 ||
+        typeof resume.skip !== 'number' || !Number.isSafeInteger(resume.skip) || resume.skip < 0) invalid()
+    const { after, skip } = resume
+    let more = resume.more
+    let ids: unknown[] = resume.ids
+    if (!ids.length) {
+      const query = `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ` +
+        `AND [System.WorkItemType] = ${quote}${type}${quote} AND [System.Id] > ${after} ORDER BY [System.Id] ASC`
+      const result = await fetchPage(`wit/wiql?$top=${limit}`, undefined, 'Query project work items', query)
+      if (result.next) invalid()
+      ids = items(result.data.workItems).map(row => row.id)
+      if (!ids.length) return page()
+      more = ids.length === limit
+    }
+    let previous = after
+    for (const value of ids) {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= previous) invalid()
+      previous = value
+    }
+    const item = text(ids[0])
+    const { data, next } = await fetchPage(`wit/workitems/${item}/revisions?$top=${limit}&$skip=${skip}`,
+      undefined, 'Read work item revisions')
     const revisions = items(data.value)
-    if (!revisions.length && skip === '0') invalid()
+    if (!revisions.length && skip === 0) invalid()
     for (const row of revisions) {
       if (text(row.id) !== item || !object(row.fields)) invalid()
       const fields = row.fields
       add('workItem', item, `${text(fields['System.Title'])} (${text(fields['System.State'])})`,
         `${root}/_workitems/edit/${item}`, fields['System.ChangedDate'], text(row.rev))
     }
-    if (next || revisions.length === limit) return page(`${item}:${Number(skip) + revisions.length}:${membership}`)
-    const following = ids[ids.indexOf(item) + 1]
-    return page(following ? `${following}:0:${membership}` : null)
+    if (next || revisions.length === limit) {
+      if (!revisions.length) invalid()
+      return page(JSON.stringify({ after, ids, skip: skip + revisions.length, more }))
+    }
+    const following = ids.slice(1)
+    return page(following.length || more ? JSON.stringify({ after: Number(item), ids: following, skip: 0, more }) : null)
   }
   return invalid()
 }

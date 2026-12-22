@@ -4,12 +4,15 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { projectSources, selection } from '../apps/server/src/bindings.ts'
-import { discovery } from '../apps/server/src/ado.ts'
+import { discovery, DiscoveryError } from '../apps/server/src/ado.ts'
 import { claim, commitBatch } from '../apps/server/src/jobs.ts'
 import { openDatabase, projects } from '../apps/server/src/storage.ts'
 import { applyApproval, hook, processSync, recoverSteps, refresh, syncStatus } from '../apps/server/src/sync.ts'
 import { readConfig, savedConfig } from '../apps/server/src/sync-config.ts'
 import { workspace } from '../apps/server/src/workspace.ts'
+import { importPage } from '../apps/server/src/imports.ts'
+import { observeInventory, projectReports } from '../apps/server/src/reports.ts'
+import { orderPages } from '../apps/server/src/living-wiki.ts'
 
 const data = (body, headers = {}) => Response.json(body, { headers })
 const credentials = name => `Basic ${Buffer.from(`:${name}`).toString('base64')}`
@@ -32,15 +35,16 @@ async function fixture(t, capabilities = resources, auth = 'pat') {
     localProjectId: projects(state.db).create('Local').id, auth, organization: 'org',
     projectId: upstream, instanceId: 'instance', accountId: 'viewer'
   }
+  const resourceId = (capability, i) => capability === 'workItems' ? 'wit:Change Request' : String(i + 1)
   const provider = {
     async test() { return { instanceId: 'instance', account: { id: 'viewer' }, projects: [{ id: upstream }] } },
     async resources() {
       return capabilities.map((capability, i) => ({
-        capability, ok: true, items: state.read ? [{ id: String(i + 1), name: capability }] : []
+        capability, ok: true, items: state.read ? [{ id: resourceId(capability, i), name: capability }] : []
       }))
     }
   }
-  const selected = capabilities.map((capability, i) => ({ capability, resourceId: String(i + 1) }))
+  const selected = capabilities.map((capability, i) => ({ capability, resourceId: resourceId(capability, i) }))
   const saved = await selection(state.db, provider, { ...scope, selected, revision: null }, true)
   commitBatch(state.db, claim(state.db, state.now), () => state.now)
   const id = saved.sync.id
@@ -66,10 +70,18 @@ async function fixture(t, capabilities = resources, auth = 'pat') {
       }
       return current ? data({ path, content: current.content }, { etag: current.etag }) : new Response(null, { status: 404 })
     }
+    if (url.pathname.endsWith('/wit/wiql')) {
+      assert.equal(options.method, 'POST')
+      assert.equal(url.pathname, `/org/${upstream}/_apis/wit/wiql`)
+      const { query } = JSON.parse(options.body)
+      assert.match(query, /\[System.TeamProject\] = @project AND \[System.WorkItemType\] = 'Change Request'/)
+      return data({ workItems: [{ id: 11 }] })
+    }
     assert.equal(options.method, undefined)
     if (state.fail) return new Response(null, { status: state.fail, headers: { 'retry-after': '8' } })
     const path = url.pathname.split('/_apis/')[1]
-    const category = ['git/repositories', 'work/boards', 'wiki/wikis', 'pipelines'].indexOf(path)
+    if (path === 'wit/workitemtypes') return data({ value: state.read ? [{ name: 'Change Request' }] : [] })
+    const category = ['git/repositories', 'wit/workitemtypes', 'wiki/wikis', 'pipelines'].indexOf(path)
     if (category >= 0) return data({ value: state.read ? [{ id: category + 1, name: resources[category] }] : [] })
     switch (path) {
       case 'git/repositories/1/commits': {
@@ -82,9 +94,6 @@ async function fixture(t, capabilities = resources, auth = 'pat') {
         return data({ value: [{ repository: { id: '1' }, pullRequestId: 42, title: 'Merged feature', status: 'completed' }] })
       case 'git/repositories/1/items':
         return data({ value: [{ path: '/src/main.ts', objectId: 'blob', commitId: 'rev', gitObjectType: 'blob' }] })
-      case 'work/boards/2': return data({ id: '2', name: 'Stories' })
-      case 'work/backlogs': return data({ value: [{ name: 'Stories', id: 'stories' }] })
-      case 'work/backlogs/stories/workItems': return data({ workItems: [{ target: { id: 11 } }] })
       case 'wit/workitems/11/revisions':
         return data({ value: [1, 2].map(rev => ({ id: 11, rev, fields: {
           'System.Title': `Feature revision ${rev}`, 'System.State': 'Active'
@@ -108,6 +117,45 @@ async function fixture(t, capabilities = resources, auth = 'pat') {
   }
   return { id, state, config, services, step, status, drain, scope, provider, saved }
 }
+
+test('work item pagination advances by ID and a type with no items completes normally', async () => {
+  const scope = { auth: 'entra', upstreamProject: upstream, organization: 'org' }
+  const binding = { resourceId: 'wit:Task' }
+  const ids = []
+  const get = async (path, cursor, payload) => {
+    if (payload) {
+      assert.match(payload.query, /\[System.WorkItemType\] = 'Task'/)
+      const after = Number(payload.query.match(/\[System.Id\] > (\d+)/)[1])
+      return { data: { workItems: ids.filter(id => id > after).slice(0, 100).map(id => ({ id })) } }
+    }
+    const id = Number(path.match(/workitems\/(\d+)/)[1])
+    return { data: { value: [{ id, rev: 1, fields: { 'System.Title': 'Task', 'System.State': 'Active' } }] } }
+  }
+  const read = cursor => importPage(scope, { binding, cursor, partition: 'workItem' }, '2026-12-21', get)
+  const empty = await read(null)
+  assert.equal(empty.complete, true)
+  assert.deepEqual(empty.records, [])
+  ids.push(...Array.from({ length: 101 }, (_, i) => i * 3 + 1))
+  let cursor = null
+  const seen = []
+  do {
+    const result = await read(cursor)
+    seen.push(...result.records.map(item => Number(item.externalId)))
+    cursor = result.nextCursor
+  } while (cursor && seen.length <= ids.length)
+  assert.deepEqual(seen, ids)
+})
+
+test('project query failure is not treated as an empty work item type', async t => {
+  const { state, services, drain } = await fixture(t, ['sourceControl', 'workItems'])
+  const send = services.send
+  services.send = (url, options) => url.pathname.endsWith('/wit/wiql')
+    ? new Response(null, { status: 404 }) : send(url, options)
+  const result = await drain()
+  assert.equal(result.state, 'partial')
+  assert.match(result.steps.find(step => step.kind === 'workItem').error, /404: Query project work items/)
+  assert.equal(state.writes, 0)
+})
 
 test('preview.4 manual 404 recovers the failed operation and keeps previously committed records', async t => {
   const { id, state, scope, provider, services } = await fixture(t, ['sourceControl'], 'entra')
@@ -197,11 +245,19 @@ test('Entra publication requires reviewed paths, honors ADO refusal and never ov
   }, async auth => { assert.equal(auth, 'entra'); return 'Bearer viewer' }).wikiClient
   const call = (action, extra = {}) => workspace(state.db, provider, { ...input, action, ...extra }, settings)
   const plan = await call('generate')
-  assert.equal(plan.pages.length, 36)
+  assert.equal(plan.pages.length, 34)
+  const page = title => plan.pages.find(p => p.path.endsWith('/' + title)).markdown
+  assert.equal(page('Build and Test'), '# Build and Test')
+  assert.equal(page('Development Setup'), '# Development Setup')
+  assert.match(page('Pipeline Index'), /Build 19: failed/)
+  assert.doesNotMatch(page('Current Status'), /Build 19/)
+  assert.deepEqual(plan.pages.filter(p => p.markdown.includes('?project=')).map(p => p.path), [''])
+  assert.match(plan.pages[0].markdown, new RegExp(`project=${scope.localProjectId}`))
+  assert.ok(!plan.pages.some(p => p.path.includes('Search Project Knowledge')))
   assert.ok(plan.pages.some(page => page.markdown.includes('Merged feature')))
   const full = await call('generate', { layout: 'full' })
   assert.equal(full.pages.filter(p => /^\d\d\. [^/]+$/.test(p.path)).length, 19)
-  assert.equal(new Set(full.pages.map(p => p.path)).size, 298)
+  assert.equal(new Set(full.pages.map(p => p.path)).size, 295)
   input.snapshot = plan.snapshot
   const comparison = await call('compare')
   assert.equal(state.writes, 0)
@@ -216,6 +272,89 @@ test('Entra publication requires reviewed paths, honors ADO refusal and never ov
   state.wiki.get(input.root).content = 'Human changes'
   await assert.rejects(call('compare'), { status: 409 })
   assert.equal(state.writes, 2)
+})
+
+test('interactive same-Wiki publishing excludes only the managed subtree and requires fresh review', async t => {
+  const { id, state, scope, provider, drain, config } = await fixture(t, resources, 'entra')
+  await drain()
+  const input = { ...scope, selectionId: id, layout: 'standard', destinationId: upstream,
+    wikiId: '3', root: '/Live_1', paths: [''] }
+  const call = (action, extra = {}) => workspace(state.db, provider, { ...input, action, ...extra }, { portal: config.portal, config })
+  const insert = state.db.prepare(`INSERT INTO imports SELECT bindingId,kind,?,version,?,url,occurredAt,seen,current
+    FROM imports WHERE kind='page' AND title='/Original'`)
+  for (const path of ['/Live_1', '/LIVE_1/Generated', '/Live_10', '/LiveX1']) insert.run(path, path)
+  const plan = await call('generate')
+  const text = plan.pages.map(p => p.markdown).join('\n')
+  assert.match(text, /Original/)
+  assert.match(text, /Live\\_10/)
+  assert.match(text, /LiveX1/)
+  assert.doesNotMatch(text, /Generated|Live\\_1\]/)
+  assert.equal(state.db.prepare("SELECT count(*) n FROM imports WHERE kind='page'").get().n, 5)
+  provider.wikiClient = async () => async (route, cursor, write) => {
+    assert.equal(new URLSearchParams(route.split('?')[1]).get('path'), input.root)
+    if (!write) throw new DiscoveryError('Not found', 404)
+    assert.equal(write.etag, null)
+    state.writes++
+    return { data: { path: input.root }, etag: '"1"' }
+  }
+  input.snapshot = plan.snapshot
+  await assert.rejects(call('compare', { root: '/Other' }), { status: 409 })
+  await assert.rejects(call('compare', { root: '/' }), { status: 400 })
+  const review = await call('compare')
+  assert.equal(state.writes, 0)
+  assert.equal((await call('write', { token: review.token, audienceApproved: true })).published, 1)
+})
+
+test('order selected siblings numerically and alphabetically without moving unrelated pages', async () => {
+  const tree = new Map([['/Live', ['10. Last', 'Other', '2. First']], ['/Live/2. First', ['Z', 'A']]])
+  const moved = []
+  const get = async (route, cursor, move) => {
+    if (!move) {
+      const path = new URLSearchParams(route.split('?')[1]).get('path')
+      return { data: { path, subPages: tree.get(path).map((name, order) => ({ path: `${path}/${name}`, order })) } }
+    }
+    assert.match(route, /\/pagemoves$/)
+    assert.equal(move.path, move.newPath)
+    const list = tree.get(move.path.slice(0, move.path.lastIndexOf('/')))
+    const name = move.path.split('/').at(-1)
+    list.splice(list.indexOf(name), 1)
+    list.splice(move.newOrder, 0, name)
+    moved.push(name)
+  }
+  const publish = () => orderPages(get, { projectId: 'p', wikiId: 'w', root: '/Live' },
+    ['', '2. First', '10. Last', '2. First/Z', '2. First/A'].map(path => ({ path })), () => true)
+  assert.equal(await publish(), 2)
+  assert.deepEqual(moved, ['2. First', 'A'])
+  assert.equal(await publish(), 0)
+})
+
+test('project reports distinguish visibility, resolution transitions and unresolved age', async t => {
+  const { state, scope, saved } = await fixture(t)
+  const db = state.db
+  const { connectionId, id } = db.prepare("SELECT connectionId,id FROM resourceBindings WHERE capability='workItems'").get()
+  const now = Date.parse('2026-12-21T18:00:00Z')
+  const groups = [{ capability: 'sourceControl', ok: true, items: [{ id: 'other', name: 'New repo' }] }]
+  observeInventory(db, connectionId, groups, now)
+  observeInventory(db, connectionId, [{ capability: 'sourceControl', ok: false }], now)
+  const add = db.prepare("INSERT INTO imports VALUES(?,'workItem',?,?,?,'https://example.org',?,0,?)")
+  add.run(id, '1', '1', 'Old (Active)', '2026-12-01T00:00:00Z', 1)
+  add.run(id, '2', '1', 'Recent (Active)', '2026-12-12T00:00:00Z', 0)
+  add.run(id, '2', '2', 'Recent (Resolved)', '2026-12-20T00:00:00Z', 0)
+  add.run(id, '2', '3', 'Recent (Closed)', '2026-12-21T10:00:00Z', 0)
+  add.run(id, '2', '4', 'Reopened (Active)', '2026-12-21T12:00:00Z', 1)
+  add.run(id, '3', '1', 'Today (Active)', '2026-12-21T01:00:00Z', 1)
+  const report = () => projectReports(db, scope.localProjectId, connectionId, groups, saved.selected, now)
+  const result = report()
+  assert.match(result.source, /Newly visible · New repo/)
+  assert.match(result.source, /No longer visible · sourceControl/)
+  assert.match(result.resources, /New repo/)
+  assert.match(result.progress, /Past month .*3 created · 1 resolved/)
+  assert.match(result.progress, /Past 14 days .*2 created · 1 resolved/)
+  assert.match(result.progress, /This week .*1 created · 0 resolved/)
+  assert.match(result.bottlenecks, /Old/)
+  assert.doesNotMatch(result.bottlenecks, /Reopened|Today/)
+  db.exec('UPDATE reportSettings SET days=21')
+  assert.doesNotMatch(report().bottlenecks, /Old/)
 })
 
 test('web schedules require independent credentials, persist intervals and can be disabled', async t => {
