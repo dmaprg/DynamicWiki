@@ -9,6 +9,9 @@ import { connections, transaction } from './storage.ts'
 import { refresh, syncStatus } from './sync.ts'
 import type { SyncConfig } from './sync-config.ts'
 
+const visibilityFailure = 'Visibility changed. Verify access and refresh before continuing.'
+const labels = { sourceControl: 'Repository', documents: 'Wiki', pipelines: 'Pipeline', workItems: 'Work item type' }
+
 function key(item: SelectionItem) {
   return `${item.capability}:${item.resourceId}`
 }
@@ -112,9 +115,23 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
     const retiredBoards = job?.state === 'failed' && job.total === 0
     const verified = job && !retiredBoards && selected.length === bindings.length && Number(job.total) === selected.length
     const id = String(job?.id)
+    const missing = bindings.filter(item => !visible.has(key(item)))
+    const verificationError = missing.length ? [...new Set(missing.map(item => {
+      const group = groups.find(g => g.capability === item.capability)
+      return `${labels[item.capability]}: ${group && !group.ok ? group.message : 'saved resource not returned by ADO.'}`
+    }))].join(' ') + ' Refresh Status to retry.' : undefined
     if (job && !verified && !action) {
-      db.prepare(`UPDATE syncJobs SET state='failed',lease=NULL,expires=NULL,publish=0,
-        error='Visibility changed. Verify access and refresh before continuing.' WHERE id=?`).run(id)
+      // A failed discovery must hide the snapshot, not turn a completed manual scan into a failed scan.
+      db.prepare(`UPDATE syncJobs SET state='failed',lease=NULL,expires=NULL,publish=0,error=?
+        WHERE id=? AND NOT (approval IS 'manual' AND state='completed')`).run(visibilityFailure, id)
+    } else if (verified && job.state === 'completed' && !action) {
+      // Recover preview.10 snapshots only after all bindings are visible and the last scan finished intact.
+      db.prepare(`UPDATE syncJobs SET state='completed',error=NULL
+        WHERE id=? AND approval='manual' AND state='failed' AND error=? AND lastSuccess IS NOT NULL
+          AND started IS NULL AND checkpoint IS NULL AND lease IS NULL AND requested=0 AND publish=0
+          AND NOT EXISTS (SELECT 1 FROM syncSteps WHERE job=? AND state<>'completed')
+          AND (SELECT state FROM syncHistory WHERE job=? ORDER BY rowid DESC LIMIT 1 OFFSET 1)='completed'`)
+        .run(id, visibilityFailure, id, id)
     }
     if (action) {
       if (!verified || !('selectionId' in body) || body.selectionId !== id)
@@ -148,6 +165,7 @@ export async function selection(db: DatabaseSync, ado: ReturnType<typeof discove
     const sync = verified ? syncStatus(db, id, config) : undefined
     return {
       groups, selected, revision: revision(job?.id, bindings),
+      ...(verificationError && { verificationError }),
       retiredBoards,
       ...(sync && { sync }),
       progress: verified ? {
@@ -172,7 +190,6 @@ export async function projectSources(db: DatabaseSync, ado: ReturnType<typeof di
       WHERE b.projectId=m.projectId AND b.connectionId=m.connectionId AND b.active=1)`)
     .all(auth, organization, session.account.id, session.instanceId)
   const sources: ProjectSource[] = []
-  const labels = { sourceControl: 'Repository', documents: 'Wiki', pipelines: 'Pipeline', workItems: 'Work item type' }
   for (const row of scopes) {
     const project = session.projects.find(item => item.id === row.upstreamProject)
     const localId = String(row.projectId)
@@ -194,7 +211,7 @@ export async function projectSources(db: DatabaseSync, ado: ReturnType<typeof di
     sources.push({ localId, upstream: project.name, resources,
       state: result.progress?.state === 'completed' ? sync?.state ?? 'Not synced' : result.progress?.state ?? 'Access unverified',
       lastSuccess: sync?.lastSuccess ?? null,
-      warning: !result.progress ? 'Some sources could not be verified. Sync is paused.' :
+      warning: !result.progress ? result.verificationError ?? 'Some sources could not be verified. Sync is paused.' :
         result.progress.error ?? sync?.error ?? (failures ? `${failures} failed builds in imported history.` : null) })
   }
   return sources

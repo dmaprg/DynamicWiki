@@ -80,7 +80,7 @@ form + h2 { margin: 26px 0 14px; }
 .sync td, .sync th { text-align: left; padding: 8px; border-bottom: 1px solid #dfe5ef; }
 .sync th { position: sticky; top: 0; background: #e6efff; }
 .sync li { margin-bottom: 6px; }
-.resource-grid ul { max-height: 240px; overflow: auto; padding: 0; font-weight: 400; list-style: none; margin-bottom: 0; }
+.resource-grid ul { max-height: 240px; overflow: auto; overflow-anchor: none; padding: 0; font-weight: 400; list-style: none; margin-bottom: 0; }
 .resource-grid li { padding: 7px 0; border-top: 1px solid #e1e8f3; }
 .resource-grid label { display: flex; align-items: center; gap: 10px; font-weight: 400; }
 .resource-grid input { width: 17px; height: 17px; margin: 0; accent-color: #235aca; flex: none; }

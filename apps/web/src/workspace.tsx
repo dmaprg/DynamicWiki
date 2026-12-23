@@ -231,7 +231,7 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh, visibl
         </select></label>}
         <label>Dedicated root page<input value={root} onChange={e => { reset(); setRoot(e.target.value) }}/></label>
         {sameWiki && validRoot && <p>This Wiki is also a source. The preview excludes {rootPath} and all its child pages from source references.</p>}
-        <p>Publish Now creates this page inside the existing Wiki, not a new Wiki. Existing unmanaged pages are protected.</p>
+        <p>Publish Now creates missing pages, including a deleted root, inside the existing Wiki. It replaces selected matching paths, including manual edits. Other pages are kept.</p>
         {!validRoot && <p role="alert">Enter one page name, 1–71 characters. Start with a letter or digit and use only English letters, digits, spaces, hyphens or underscores.</p>}
         {plan && !paths.length && <p>Select at least one page.</p>}
         <button disabled={sync.state !== 'completed' || !plan || !wikiId || !validRoot || !paths.length} onClick={() => run(async () => {
@@ -239,6 +239,9 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh, visibl
         })}>Compare Changes</button>
         {review && <>
           <strong>{destination}</strong>
+          <p>{review.changes.filter(c => c.action === 'Create').length} to create · {' '}
+            {review.changes.filter(c => c.action === 'Replace').length} to replace · {' '}
+            {review.changes.filter(c => c.action === 'Unchanged').length} unchanged</p>
           <div className="scroll">{review.changes.map(change => <details key={change.path}>
             <summary>{change.action} · {change.path || rootPath}</summary>
             <h4>Current</h4><pre>{change.before ?? 'New page'}</pre>
@@ -247,7 +250,9 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh, visibl
           <p>Selected sibling pages will be ordered A–Z, including unchanged pages. ADO checks your write permissions. Pages are written individually; a failure may leave earlier pages published.</p>
           <label><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)}/> All destination readers may see this content.</label>
           <button className="primary" disabled={!approved} onClick={() => {
-            if (!window.confirm(`Publish ${paths.length} pages to ${destination} as ${session.account.name}?`)) return
+            const replacements = review.changes.filter(c => c.action === 'Replace').length
+            if (!window.confirm(`Publish ${paths.length} pages to ${destination} as ${session.account.name}?` +
+                (replacements ? `\nReplace ${replacements} matching pages, including any manual edits shown in the comparison.` : ''))) return
             void run(async () => {
               reset()
               const result = await workspace<{ published: number; unchanged: number; moved: number }>('write',

@@ -216,7 +216,7 @@ test('missing resource operations continue, incomplete data is browsable and ret
   await assert.rejects(workspace(state.db, provider, query, settings), { status: 403 })
 })
 
-test('Entra publication requires reviewed paths, honors ADO refusal and never overwrites manual edits', async t => {
+test('Entra publication recreates deleted pages, replaces reviewed edits and preserves unrelated pages', async t => {
   const { id, state, scope, provider, drain, config } = await fixture(t, resources, 'entra')
   await drain()
   const settings = { portal: config.portal, config }
@@ -238,7 +238,8 @@ test('Entra publication requires reviewed paths, honors ADO refusal and never ov
       new Response(null, { status: 404 })
     if (!allow) return new Response(null, { status: 403 })
     assert.equal(options.method, 'PUT')
-    assert.equal(options.headers['If-None-Match'], '*')
+    if (current) assert.equal(options.headers['If-Match'], current.etag)
+    else assert.equal(options.headers['If-None-Match'], '*')
     const etag = `"${++state.writes}"`
     state.wiki.set(path, { etag, content: JSON.parse(options.body).content })
     return data({ path }, { etag })
@@ -269,9 +270,28 @@ test('Entra publication requires reviewed paths, honors ADO refusal and never ov
   await assert.rejects(call('write', { paths: [''] }), { status: 409 })
   assert.equal((await call('write')).published, 2)
   assert.equal((await call('generate')).history.length, 2)
-  state.wiki.get(input.root).content = 'Human changes'
-  await assert.rejects(call('compare'), { status: 409 })
+  const unrelated = `${input.root}/Personal notes`
+  state.wiki.set(unrelated, { etag: '"notes"', content: 'Keep this' })
+  state.wiki.set(input.root, { etag: '"edited"', content: 'Human changes' })
+  const edited = await call('compare')
+  assert.equal(edited.changes[0].before, 'Human changes')
+  assert.deepEqual(edited.changes.map(c => c.action), ['Replace', 'Unchanged'])
+  state.wiki.get(input.root).content = 'Changed after review'
+  await assert.rejects(call('write', { token: edited.token }), { status: 409 })
   assert.equal(state.writes, 2)
+  assert.equal((await call('write', { token: (await call('compare')).token })).published, 1)
+  assert.equal(state.wiki.get(input.root).content, plan.pages[0].markdown)
+  assert.equal(state.wiki.get(unrelated).content, 'Keep this')
+  state.wiki.clear()
+  const deleted = await call('compare')
+  assert.deepEqual(deleted.changes.map(c => c.action), ['Create', 'Create'])
+  assert.equal((await call('write', { token: deleted.token })).published, 2)
+  assert.deepEqual([...state.wiki.keys()], [input.root, `${input.root}/01. Project Overview`])
+  const newRoot = '/Another'
+  state.wiki.set(newRoot, { etag: '"old"', content: 'Existing page' })
+  const existing = await call('compare', { root: newRoot })
+  assert.deepEqual(existing.changes.map(c => c.action), ['Replace', 'Create'])
+  assert.equal((await call('write', { root: newRoot, token: existing.token })).published, 2)
 })
 
 test('interactive same-Wiki publishing excludes only the managed subtree and requires fresh review', async t => {
@@ -409,6 +429,20 @@ test('Entra manual sync runs once, checks identity on every page and never publi
   state.read = false
   await assert.rejects(start(), { status: 403 })
   assert.deepEqual((await projectSources(state.db, provider, scope))[0].resources, [])
+  const generate = () => workspace(state.db, provider, { ...scope, action: 'generate', layout: 'standard',
+    selectionId: id }, { portal: 'http://127.0.0.1:8080/' })
+  await assert.rejects(generate(), /saved resource not returned/)
+  assert.equal(syncStatus(state.db, id).state, 'completed')
+  state.read = true
+  assert.ok((await generate()).pages.length)
+  state.db.prepare(`UPDATE syncJobs SET state='failed',error='Visibility changed. Verify access and refresh before continuing.'
+    WHERE id=?`).run(id)
+  state.read = false
+  await assert.rejects(generate(), /saved resource not returned/)
+  assert.equal(syncStatus(state.db, id).state, 'failed')
+  state.read = true
+  assert.ok((await generate()).pages.length)
+  assert.equal(syncStatus(state.db, id).lastSuccess, status.lastSuccess)
 })
 
 test('unchanged selection preserves approval; removing retains history until explicitly deleted', async t => {

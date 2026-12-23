@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookOpen, Columns3, GitBranch, PlayCircle, PlugZap } from 'lucide-react'
 import type { AdoAuth, AdoSession, ConnectionHint, Project, Selection, SelectionItem } from '../../shared'
 import { SyncDetails, Wiki } from './workspace'
@@ -57,6 +57,12 @@ export function Connections({ active, request, projects, onConnection, page, nav
   const [localProjectId, setLocalProjectId] = useState(projects[0]?.id ?? '')
   const [result, setResult] = useState<Selection>()
   const [checked, setChecked] = useState<SelectionItem[]>([])
+  const scroll = useRef<{ list: HTMLUListElement; top: number } | null>(null)
+  useLayoutEffect(() => {
+    if (!scroll.current) return
+    scroll.current.list.scrollTop = scroll.current.top
+    scroll.current = null
+  }, [checked])
   const [saved, setSaved] = useState(false)
   const [showAllTypes, setShowAllTypes] = useState(false)
   const [deleteHistory, setDeleteHistory] = useState(false)
@@ -287,6 +293,11 @@ export function Connections({ active, request, projects, onConnection, page, nav
                 return <li key={item.id}><label>
                   {localProjectId && <input type="checkbox" checked={checked.some(matches)}
                     onChange={e => {
+                      const list = e.currentTarget.closest('ul')
+                      if (list && !e.currentTarget.matches(':focus-visible')) {
+                        scroll.current = { list, top: list.scrollTop }
+                        e.currentTarget.blur()
+                      }
                       setSaved(false)
                       setDeleteHistory(false)
                       setChecked(e.target.checked ? [...checked, { capability: group.capability, resourceId: item.id }]
@@ -322,7 +333,7 @@ export function Connections({ active, request, projects, onConnection, page, nav
           {progress.error && <p role="alert">{progress.error}</p>}
         </>}
         {result.retiredBoards ? <p className="warning">Old team boards were archived. Review project-wide work item types and save your selection again. Previous history is retained.</p> :
-          result.revision && !progress && <p className="warning">Sync paused. Check permissions, rediscover resources and save again.</p>}
+          result.revision && !progress && <p className="warning">{result.verificationError ?? 'Could not verify all saved resources. Refresh Status to retry.'}</p>}
         {!sync && result.revision && <button type="button" disabled={dirty} onClick={() => load(session)}>Refresh Status</button>}
       </article>
       <form className="selection-actions" onSubmit={e => { e.preventDefault(); void load(session, 'save') }}>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, BookOpen, Cable, Check, Database, Folder, FolderPlus, Layers, LayoutGrid,
-  Monitor, RefreshCw, Server, UserRound } from 'lucide-react'
+  Monitor, RefreshCw, Server, UserRound, Wrench } from 'lucide-react'
 import type { AdoAuth, AdoSession, Overview, ProjectSource } from '../../shared'
 import { Connections } from './connections'
 import './style.css'
@@ -168,7 +168,7 @@ function App({ initial }: { initial: Overview | undefined }) {
       <button className={page === 'wiki' ? 'active' : ''} disabled={pending || setup}
         onClick={() => navigate('wiki')}><BookOpen/> Wiki</button>
       <button className={page === 'settings' ? 'active' : ''} disabled={pending || setup}
-        onClick={() => navigate('settings')}>Settings</button>
+        onClick={() => navigate('settings')}><Wrench/> Settings</button>
       <button className={page === 'system' ? 'active' : ''} disabled={pending || !data}
         onClick={() => { navigate('system'); void refresh() }}><Activity/> System status</button>
       <div className="identity"><UserRound/><div>

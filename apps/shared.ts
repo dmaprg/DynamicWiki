@@ -56,6 +56,7 @@ export interface SelectionItem {
 }
 
 export interface Selection {
+  verificationError?: string
   retiredBoards?: boolean
   groups: ResourceGroup[]
   selected: SelectionItem[]

@@ -169,13 +169,13 @@ export async function orderPages(get: Remote, target: Publisher, pages: WikiPrev
 }
 
 export async function inspectPage(db: DatabaseSync, get: Remote, owner: string, target: Publisher,
-                                  page: WikiPreview) {
+                                  page: WikiPreview, interactive = false) {
   const path = page.path ? `${target.root}/${page.path}` : target.root
   const route = `${target.projectId}/_apis/wiki/wikis/${target.wikiId}/pages?path=${encodeURIComponent(path)}`
   const previous = db.prepare('SELECT * FROM publications WHERE target=?').get(route)
   const hash = digest(page.markdown)
   const conflict = () => new DiscoveryError(`Review Wiki conflict: ${path}. Existing content was not overwritten.`, 409)
-  if (previous && previous.owner !== owner) throw conflict()
+  if (!interactive && previous && previous.owner !== owner) throw conflict()
   let version: string | null = null
   let identical = false
   let before: string | null = null
@@ -186,33 +186,38 @@ export async function inspectPage(db: DatabaseSync, get: Remote, owner: string, 
     before = data.content
     identical = data.content === page.markdown
     const owned = previous && previous.etag === etag && previous.digest === digest(data.content)
-    if (!owned && !(identical && previous?.pending === hash)) throw conflict()
+    if (!interactive && !owned && !(identical && previous?.pending === hash)) throw conflict()
   } catch (error) {
-    if (!(error instanceof DiscoveryError) || error.status !== 404 || previous?.etag) throw error
+    if (!(error instanceof DiscoveryError) || error.status !== 404 || (!interactive && previous?.etag)) throw error
   }
-  return { version, before, identical, pending: !!previous?.pending, hash, path, route }
+  const revision = digest(JSON.stringify([version, before]))
+  return { version, revision, before, identical, pending: previous?.pending === hash, hash, path, route }
 }
 
 export async function publishPage(db: DatabaseSync, get: Remote, owner: string, target: Publisher,
-                                  page: WikiPreview, active: () => boolean, expected?: string | null) {
-  const current = await inspectPage(db, get, owner, target, page)
+                                  page: WikiPreview, active: () => boolean, expected?: string) {
+  const current = await inspectPage(db, get, owner, target, page, expected !== undefined)
   const { identical, pending, hash, path, route } = current
   let version = current.version
-  if (expected !== undefined && version !== expected)
+  if (expected !== undefined && current.revision !== expected)
     throw new DiscoveryError(`Page changed since review: ${path}. Compare again.`, 409)
   if (!active()) throw new DiscoveryError('Selection or lease changed before publication.', 409)
   if (!identical) {
     // Persist intent before network I/O so a lost response can be reconciled without adopting a human page.
     db.prepare(`INSERT INTO publications VALUES (?,?,'','',0,?)
       ON CONFLICT(target) DO UPDATE SET pending=excluded.pending`).run(route, owner, hash)
-    const result = await get(route, undefined, { etag: version, content: page.markdown })
+    const result = await get(route, undefined, { etag: version, content: page.markdown }).catch(error => {
+      if (error instanceof DiscoveryError && error.status === 404)
+        throw new DiscoveryError(`ADO could not write ${path}. Verify the destination Wiki, its parent path and write access.`, 404)
+      throw error
+    })
     if (!object(result.data) || result.data.path !== path || !result.etag)
       throw new DiscoveryError('Wiki write not confirmed. Reconcile before retrying.')
     version = result.etag
   }
   if (!identical || pending)
-    db.prepare('UPDATE publications SET digest=?,etag=?,published=?,pending=NULL WHERE target=?')
-      .run(hash, version, Date.now(), route)
+    db.prepare('UPDATE publications SET owner=?,digest=?,etag=?,published=?,pending=NULL WHERE target=?')
+      .run(owner, hash, version, Date.now(), route)
   const result = identical ? 'unchanged' : 'published'
   db.prepare('INSERT INTO wikiHistory VALUES(?,?,?,?,?)')
     .run(owner, Date.now(), `${target.projectId}/${target.wikiId}`, path, result)

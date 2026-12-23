@@ -21,9 +21,12 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
   if (!object(body)) throw new DiscoveryError('Choose a saved selection.', 400)
   const { auth, organization } = parseTarget(body)
   const { action, accountId, instanceId } = body
-  const { sync, selected, groups: inventory } = await selection(db, ado, body, false, settings.config)
-  if (!sync || sync.id !== body.selectionId || typeof accountId !== 'string' || typeof instanceId !== 'string')
-    throw new DiscoveryError('Recheck the saved selection and source permissions.', 403)
+  const { sync, selected, groups: inventory, verificationError } = await selection(db, ado, body, false, settings.config)
+  if (verificationError) throw new DiscoveryError(verificationError, inventory.some(g => !g.ok) ? 502 : 403)
+  if (!sync || sync.id !== body.selectionId)
+    throw new DiscoveryError('The saved selection changed or is not ready. Refresh Status in Connections.', 409)
+  if (typeof accountId !== 'string' || typeof instanceId !== 'string')
+    throw new DiscoveryError('Test the connection again to verify the account.', 403)
   const id = sync.id
   const row = db.prepare('SELECT projectId,connectionId FROM metadataJobs WHERE id=?').get(id)!
   const owner = `${row.projectId}:${row.connectionId}`
@@ -107,19 +110,21 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
       !paths.includes(page.path.split('/').slice(0, -1).join('/'))))
     throw new DiscoveryError('Select valid pages including their parents.', 400)
   const groups = await ado.resources({ auth, organization, projectId, accountId, instanceId })
-  if (!groups.some(g => g.capability === 'documents' && g.ok && g.items.some(item => item.id === wikiId)))
+  const wikis = groups.find(g => g.capability === 'documents')
+  if (wikis && !wikis.ok) throw new DiscoveryError(`Cannot list destination Wikis: ${wikis.message}`, 502)
+  if (!wikis?.ok || !wikis.items.some(item => item.id === wikiId))
     throw new DiscoveryError('Destination Wiki is not visible.', 403)
   const remote = await ado.wikiClient(organization, instanceId, accountId)
   const target: Publisher = { accountId, projectId, wikiId, root, automatic: false }
   const active = () => !!db.prepare("SELECT 1 FROM syncJobs WHERE id=? AND state='completed' AND lastSuccess=?")
     .get(id, sync.lastSuccess)
-  const versions: (string | null)[] = []
+  const versions: string[] = []
   const changes: Comparison['changes'] = []
   for (const page of chosen) {
     if (!active()) throw new DiscoveryError('Snapshot changed. Generate again.', 409)
-    const { version, before, identical } = await inspectPage(db, remote, owner, target, page)
-    versions.push(version)
-    changes.push({ path: page.path, before, action: identical ? 'Unchanged' : version ? 'Update' : 'Create' })
+    const { revision, before, identical } = await inspectPage(db, remote, owner, target, page, true)
+    versions.push(revision)
+    changes.push({ path: page.path, before, action: identical ? 'Unchanged' : before === null ? 'Create' : 'Replace' })
   }
   const token = digest(JSON.stringify([snapshot, target, paths, versions]))
   if (action === 'compare') return { token, changes } satisfies Comparison
@@ -127,7 +132,7 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
     throw new DiscoveryError('Review the latest changes and confirm the destination audience.', 409)
   let published = 0
   for (const [index, page] of chosen.entries()) {
-    const result = await publishPage(db, remote, owner, target, page, active, versions[index])
+    const result = await publishPage(db, remote, owner, target, page, active, versions[index]!)
     if (result === 'published') published++
   }
   const moved = await orderPages(remote, target, chosen, active)

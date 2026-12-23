@@ -332,7 +332,8 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     assert.equal(await local.inputValue(), chosen)
     assert.match(await page.locator('aside').innerText(), /Local admin[\s\S]+Reader/)
     const mockSelection = {
-      groups: [{ capability: 'sourceControl', ok: true, items: [{ id: 'repo', name: 'App' }] }],
+      groups: [{ capability: 'sourceControl', ok: true, items: [{ id: 'repo', name: 'App' },
+        ...Array.from({ length: 60 }, (_, i) => ({ id: String(i), name: `Service ${i}` }))] }],
       selected: [{ capability: 'sourceControl', resourceId: 'repo' }], revision: 'saved',
       sync: { id: 'manual', state: 'ready', scheduled: false, pages: [], steps: [], history: [] }
     }
@@ -346,6 +347,20 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     assert.ok(await syncNow.isDisabled())
     await page.getByText(/Ready to sync/).waitFor()
     assert.ok(await syncNow.isEnabled())
+    const service = repos.getByRole('checkbox', { name: 'Service 42' })
+    await service.scrollIntoViewIfNeeded()
+    const position = () => repos.locator('ul').evaluate(list => [list.scrollTop, window.scrollY])
+    const before = await position()
+    assert.ok(before[0] > 0)
+    await service.click()
+    await repos.locator('li').nth(1).getByText('Service 42').waitFor({ state: 'attached' })
+    assert.deepEqual(await position(), before)
+    assert.ok(await repos.getByRole('checkbox', { name: 'Service 43' }).evaluate(input => {
+      const rect = input.getBoundingClientRect()
+      const list = input.closest('ul').getBoundingClientRect()
+      return rect.top >= list.top && rect.bottom <= list.bottom
+    }))
+    await page.getByText('Discard Changes').click()
     await page.getByRole('checkbox', { name: 'App' }).uncheck()
     assert.ok(await syncNow.isDisabled())
     await page.getByText('Discard Changes').click()
