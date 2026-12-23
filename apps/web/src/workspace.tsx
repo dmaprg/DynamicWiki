@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { AdoAuth, AdoSession, Comparison, Layout, RecordPage, Resource, ResourceGroup,
-  SelectionItem, SyncStatus, SyncStep, WikiPlan } from '../../shared'
+  PublishProgress, SelectionItem, SyncStatus, SyncStep, WikiPlan } from '../../shared'
 
 interface Props {
   sync: SyncStatus
@@ -29,6 +29,26 @@ function useOperation() {
     }
   }
   return { busy, run, status: error ? <p role="alert">{error}</p> : busy ? <p role="status">Working…</p> : null }
+}
+
+export function SyncProgress({ sync }: { sync: SyncStatus }) {
+  const resources = new Set(sync.steps.map(s => s.binding))
+  const incomplete = new Set(sync.steps.filter(s => s.state !== 'completed').map(s => s.binding))
+  const failed = new Set(sync.steps.filter(s => ['failed', 'interrupted'].includes(s.state)).map(s => s.binding))
+  const completed = sync.steps.filter(s => s.state === 'completed').length
+  const current = sync.steps.find(s => s.state === 'running')
+  const step = current ?? sync.steps.find(s => s.state === 'pending')
+  const running = ['running', 'queued', 'retry'].includes(sync.state)
+  if (!resources.size) return null
+  return <div role="status" className="sync-progress">
+    <strong>{resources.size - incomplete.size} of {resources.size} {resources.size === 1 ? 'resource' : 'resources'} complete</strong>
+    {' · '}{completed} of {sync.steps.length} operations complete
+    {failed.size > 0 && <span className="warning"> · {failed.size} {failed.size === 1 ? 'resource needs' : 'resources need'} attention</span>}
+    <progress aria-label="Sync operations" value={completed} max={sync.steps.length}/>
+    {running && <p>{sync.state === 'retry' ? 'Waiting to retry' : current ? 'Reading' : step ? 'Up next' : 'Finalizing sync'}
+      {step && `: ${step.name} · ${operations[step.kind]}`}
+      {' · '}Status updates automatically.</p>}
+  </div>
 }
 
 export function SyncDetails({ sync, auth, workspace, refresh, retry, wiki }: Props & { retry(): void; wiki(): void }) {
@@ -134,10 +154,33 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh, visibl
   const [root, setRoot] = useState(defaultRoot)
   const [review, setReview] = useState<Comparison>()
   const [approved, setApproved] = useState(false)
+  const [renamesApproved, setRenamesApproved] = useState(false)
+  const [runId, setRunId] = useState('')
+  const [progress, setProgress] = useState<PublishProgress>()
+  const [progressError, setProgressError] = useState('')
   const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (!runId) return
+    let active = true
+    let timer: number
+    async function poll() {
+      try {
+        const result = await workspace<{ progress: PublishProgress | null }>('progress', { runId })
+        if (!active) return
+        if (result.progress) setProgress(result.progress)
+        setProgressError('')
+      } catch (e) {
+        if (active) setProgressError(`Progress temporarily unavailable: ${e instanceof Error ? e.message : String(e)}`)
+      }
+      if (active) timer = window.setTimeout(poll, 600)
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [runId])
   function reset() {
     setReview(undefined)
     setApproved(false)
+    setRenamesApproved(false)
     setNotice('')
   }
   useEffect(() => {
@@ -230,7 +273,10 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh, visibl
           <option value="">Choose a Wiki</option>{wikis.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
         </select></label>}
         <label>Dedicated root page<input value={root} onChange={e => { reset(); setRoot(e.target.value) }}/></label>
-        {sameWiki && validRoot && <p>This Wiki is also a source. The preview excludes {rootPath} and all its child pages from source references.</p>}
+        {sameWiki && <p className="warning">This Wiki is also a source. No pages from this entire Wiki are used as references, including pages outside {rootPath}.</p>}
+        {plan && wikiId && <p>{plan.linkCount} source Wiki links in this preview.
+          {plan.linkCount === 0 && ' To include links, select and sync a different source Wiki or choose a different destination.'}</p>}
+        <p>Other selected Wikis contribute links by topic or folder. Unmatched links go to References. Page text is not copied.</p>
         <p>Publish Now creates missing pages, including a deleted root, inside the existing Wiki. It replaces selected matching paths, including manual edits. Other pages are kept.</p>
         {!validRoot && <p role="alert">Enter one page name, 1–71 characters. Start with a letter or digit and use only English letters, digits, spaces, hyphens or underscores.</p>}
         {plan && !paths.length && <p>Select at least one page.</p>}
@@ -239,6 +285,12 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh, visibl
         })}>Compare Changes</button>
         {review && <>
           <strong>{destination}</strong>
+          {review.renames.length > 0 && <>
+            <h3>Rename managed repository folders</h3>
+            <ul>{review.renames.map(move => <li key={move.from}>{move.from} → {move.to}</li>)}</ul>
+            <label><input type="checkbox" checked={renamesApproved} onChange={e => setRenamesApproved(e.target.checked)}/>
+              Rename these folders and move all their children, including pages not selected for updates.</label>
+          </>}
           <p>{review.changes.filter(c => c.action === 'Create').length} to create · {' '}
             {review.changes.filter(c => c.action === 'Replace').length} to replace · {' '}
             {review.changes.filter(c => c.action === 'Unchanged').length} unchanged</p>
@@ -249,21 +301,36 @@ export function Wiki({ auth, session, sync, workspace, discover, refresh, visibl
           </details>)}</div>
           <p>Selected sibling pages will be ordered A–Z, including unchanged pages. ADO checks your write permissions. Pages are written individually; a failure may leave earlier pages published.</p>
           <label><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)}/> All destination readers may see this content.</label>
-          <button className="primary" disabled={!approved} onClick={() => {
+          <button className="primary" disabled={!approved || (!!review.renames.length && !renamesApproved)} onClick={() => {
             const replacements = review.changes.filter(c => c.action === 'Replace').length
             if (!window.confirm(`Publish ${paths.length} pages to ${destination} as ${session.account.name}?` +
-                (replacements ? `\nReplace ${replacements} matching pages, including any manual edits shown in the comparison.` : ''))) return
+                (replacements ? `\nReplace ${replacements} matching pages, including any manual edits shown in the comparison.` : '') +
+                (review.renames.length ? `\nRename ${review.renames.length} folders with their children.` : ''))) return
             void run(async () => {
+              const id = crypto.randomUUID()
               reset()
-              const result = await workspace<{ published: number; unchanged: number; moved: number }>('write',
-                { ...target, token: review.token, audienceApproved: approved })
-              setNotice(`${result.published} published · ${result.unchanged} unchanged · ${result.moved} reordered`)
+              setProgressError('')
+              setProgress({ phase: 'Checking pages', completed: 0, total: paths.length })
+              setRunId(id)
+              try {
+                const result = await workspace<{ published: number; unchanged: number; renamed: number }>('write',
+                  { ...target, token: review.token, audienceApproved: approved, renamesApproved, runId: id })
+                setNotice(`Publish completed! ${result.published + result.unchanged}/${paths.length} pages verified. ` +
+                  `${result.published} written, ${result.unchanged} already up to date.` +
+                  (result.renamed ? ` ${result.renamed} repository folders renamed.` : ''))
+              } finally {
+                setRunId('')
+              }
               setGenerated({ key: previewKey, plan: await workspace<WikiPlan>('generate', { layout, wikiId, root: rootPath }) })
             })
           }}>Publish Now</button>
         </>}
       </fieldset>}
-    {status}
+    {runId && progress ? <div className="sync-progress" role="status">
+      <strong>{progress.phase} · {progress.completed}/{progress.total}</strong>
+      <progress aria-label={progress.phase} value={progress.completed} max={progress.total}/>
+      {progressError && <p className="warning">{progressError}</p>}
+    </div> : status}
     {notice && <p role="status">{notice}</p>}
     {plan && <details><summary>Publication history · last 100 page results</summary>
       {!plan.history.length && <p>No publications recorded.</p>}

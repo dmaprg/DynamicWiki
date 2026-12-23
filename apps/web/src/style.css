@@ -87,6 +87,7 @@ form + h2 { margin: 26px 0 14px; }
 select + label { display: block; margin-top: 16px; }
 .actions { flex-wrap: wrap; }
 .sync { overflow-wrap: anywhere; margin-top: 28px; }
+.sync-progress progress { display: block; width: 100%; margin: 10px 0; accent-color: #235aca; }
 .sync details { padding: 12px; background: white; border-bottom: 1px solid #dfe5ef; }
 .sync summary { cursor: pointer; font-weight: 600; }
 .sync pre { white-space: pre-wrap; max-height: 420px; overflow: auto; }

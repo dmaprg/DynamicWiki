@@ -74,6 +74,9 @@ export interface Selection {
 
 export interface WikiPreview {
   path: string
+  label?: string
+  repositoryName?: string
+  legacyFolder?: string
   markdown: string
 }
 
@@ -93,13 +96,24 @@ export interface RecordPage {
 
 export type Layout = 'standard' | 'full'
 export interface WikiPlan {
+  linkCount: number
   pages: WikiPreview[]
   snapshot: string
   history: { time: number; destination: string; path: string; result: string }[]
 }
 export interface Comparison {
   token: string
+  renames: FolderRename[]
   changes: { path: string; before: string | null; action: string }[]
+}
+export interface FolderRename {
+  from: string
+  to: string
+}
+export interface PublishProgress {
+  phase: 'Checking pages' | 'Publishing' | 'Renaming folders' | 'Ordering pages'
+  completed: number
+  total: number
 }
 
 export interface SyncStatus {

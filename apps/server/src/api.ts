@@ -6,9 +6,9 @@ import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-ex
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Overview } from '../../shared'
+import type { Overview, PublishProgress } from '../../shared'
 import { DuplicateProject, schema, type ProjectStore } from './storage'
-import { discovery, DiscoveryError } from './ado'
+import { discovery, DiscoveryError, object } from './ado'
 import { boundResource, projectSources, selection } from './bindings'
 import { readConfig, savedConfig } from './sync-config'
 import { workspace } from './workspace'
@@ -33,6 +33,7 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
   delete process.env.DYNAMICWIKI_HOOK_KEY
   const access = localAuth(db, port, key, hookKey)
   const manualRuns = new Set<Promise<void>>()
+  const publications = new Map<string, PublishProgress | null>()
   let stopping = false
   db.exec(`UPDATE syncJobs SET state='failed',error='Manual sync interrupted. Select Sync now to retry.',
     expires=NULL,lease=NULL WHERE approval='manual' AND state IN ('queued','running','retry')`)
@@ -48,9 +49,19 @@ export async function serve(db: DatabaseSync, store: ProjectStore, port: number,
     if (!owner()) throw new ConflictException('Set up the local administrator first.')
     try {
       const config = current()
-      if (action === 'workspace') return await workspace(db, ado, body, {
-        config, locked: !!startup, ...credentials, portal: config?.portal ?? `http://127.0.0.1:${port}/`
-      })
+      if (action === 'workspace') {
+        const key = object(body) && typeof body.runId === 'string' ? body.runId : ''
+        if (object(body) && body.action === 'progress') return { progress: publications.get(key) ?? null }
+        const settings = { config, locked: !!startup, ...credentials, portal: config?.portal ?? `http://127.0.0.1:${port}/` }
+        if (!key || !object(body) || body.action !== 'write') return await workspace(db, ado, body, settings)
+        if (publications.has(key)) throw new DiscoveryError('Publication already running.', 409)
+        publications.set(key, null)
+        try {
+          return await workspace(db, ado, body, { ...settings, progress: value => publications.set(key, value) })
+        } finally {
+          publications.delete(key)
+        }
+      }
       if (action === 'bound') return await boundResource(db, ado, body)
       if (action === 'hook') return hook(db, body, config)
       if (action === 'sources') return await projectSources(db, ado, body, config)

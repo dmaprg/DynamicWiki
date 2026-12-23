@@ -103,8 +103,10 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
       const write = body && 'content' in body ? body : undefined
       const move = body && 'newOrder' in body ? body : undefined
       if (move && (!/^[a-z0-9-]+\/_apis\/wiki\/wikis\/[a-z0-9-]+\/pagemoves$/i.test(path) ||
-          move.newPath !== move.path || !Number.isSafeInteger(move.newOrder) || move.newOrder < 0))
-        throw new DiscoveryError('Invalid Wiki reorder request.', 400)
+          !Number.isSafeInteger(move.newOrder) || move.newOrder < 0 ||
+          (move.newPath !== move.path && (!/\/Repository [0-9a-f]{12}$/.test(move.path) ||
+            move.newPath.slice(0, move.newPath.lastIndexOf('/')) !== move.path.slice(0, move.path.lastIndexOf('/'))))))
+        throw new DiscoveryError('Invalid Wiki page move.', 400)
       if (query && !/^[a-z0-9-]+\/_apis\/wit\/wiql\?\$top=\d+$/i.test(path))
         throw new DiscoveryError('Invalid work item query destination.', 400)
       const signal = AbortSignal.timeout(30000)

@@ -10,7 +10,7 @@ import { openDatabase, projects } from '../apps/server/src/storage.ts'
 import { applyApproval, hook, processSync, recoverSteps, refresh, syncStatus } from '../apps/server/src/sync.ts'
 import { readConfig, savedConfig } from '../apps/server/src/sync-config.ts'
 import { workspace } from '../apps/server/src/workspace.ts'
-import { importPage } from '../apps/server/src/imports.ts'
+import { digest, importPage } from '../apps/server/src/imports.ts'
 import { observeInventory, projectReports } from '../apps/server/src/reports.ts'
 import { orderPages } from '../apps/server/src/living-wiki.ts'
 
@@ -294,7 +294,7 @@ test('Entra publication recreates deleted pages, replaces reviewed edits and pre
   assert.equal((await call('write', { root: newRoot, token: existing.token })).published, 2)
 })
 
-test('interactive same-Wiki publishing excludes only the managed subtree and requires fresh review', async t => {
+test('interactive publishing excludes the entire destination Wiki and routes other Wiki links once', async t => {
   const { id, state, scope, provider, drain, config } = await fixture(t, resources, 'entra')
   await drain()
   const input = { ...scope, selectionId: id, layout: 'standard', destinationId: upstream,
@@ -302,14 +302,20 @@ test('interactive same-Wiki publishing excludes only the managed subtree and req
   const call = (action, extra = {}) => workspace(state.db, provider, { ...input, action, ...extra }, { portal: config.portal, config })
   const insert = state.db.prepare(`INSERT INTO imports SELECT bindingId,kind,?,version,?,url,occurredAt,seen,current
     FROM imports WHERE kind='page' AND title='/Original'`)
-  for (const path of ['/Live_1', '/LIVE_1/Generated', '/Live_10', '/LiveX1']) insert.run(path, path)
+  for (const path of ['/Live_1', '/LIVE_1/Generated', '/Live_10', '/LiveX1', '/Development Setup/Tools', '/Build instructions'])
+    insert.run(path, path)
   const plan = await call('generate')
   const text = plan.pages.map(p => p.markdown).join('\n')
-  assert.match(text, /Original/)
-  assert.match(text, /Live\\_10/)
-  assert.match(text, /LiveX1/)
-  assert.doesNotMatch(text, /Generated|Live\\_1\]/)
-  assert.equal(state.db.prepare("SELECT count(*) n FROM imports WHERE kind='page'").get().n, 5)
+  assert.doesNotMatch(text, /Original|LiveX1|Generated|Related Wiki links|\/_wiki\/wikis\//)
+  assert.equal(state.db.prepare("SELECT count(*) n FROM imports WHERE kind='page'").get().n, 7)
+  for (const layout of ['standard', 'full']) {
+    const other = await call('generate', { wikiId: 'another', layout })
+    const containing = value => other.pages.filter(p => p.markdown.includes(value)).map(p => p.path.split('/').at(-1))
+    assert.deepEqual(containing('/Original'), [layout === 'full' ? 'Related Wiki Pages' : 'Related Resources'])
+    assert.deepEqual(containing('/Development Setup/Tools'), [layout === 'full' ? 'Environment Setup' : 'Development Setup'])
+    assert.deepEqual(containing('/Build instructions'), [layout === 'full' ? 'Local Build and Run' : 'Build and Test'])
+    assert.deepEqual(containing('Private source page body'), [])
+  }
   provider.wikiClient = async () => async (route, cursor, write) => {
     assert.equal(new URLSearchParams(route.split('?')[1]).get('path'), input.root)
     if (!write) throw new DiscoveryError('Not found', 404)
@@ -323,6 +329,68 @@ test('interactive same-Wiki publishing excludes only the managed subtree and req
   const review = await call('compare')
   assert.equal(state.writes, 0)
   assert.equal((await call('write', { token: review.token, audienceApproved: true })).published, 1)
+})
+
+test('reviewed managed repository rename moves children, preserves manual pages and reports real progress', async t => {
+  const { id, state, scope, provider, drain, config } = await fixture(t, resources, 'entra')
+  await drain()
+  const reports = []
+  const settings = { portal: config.portal, config, progress: progress => reports.push(progress) }
+  const input = { ...scope, selectionId: id, layout: 'standard', destinationId: upstream, wikiId: '3', root: '/Live' }
+  const call = (action, extra = {}) => workspace(state.db, provider, { ...input, action, ...extra }, settings)
+  const plan = await call('generate')
+  assert.equal(plan.linkCount, 0)
+  const folder = plan.pages.find(p => p.path === '04. Source Code/sourceControl')
+  assert.match(folder.legacyFolder, /^04\. Source Code\/Repository [a-f0-9]{12}$/)
+  assert.ok(!plan.pages.some(p => /Repository [a-f0-9]{12}/.test(p.path)))
+  const old = `/Live/${folder.legacyFolder}`
+  const named = `/Live/${folder.path}`
+  const owner = state.db.prepare('SELECT projectId || ? || connectionId key FROM metadataJobs WHERE id=?').get(':', id).key
+  const route = path => `${upstream}/_apis/wiki/wikis/3/pages?path=${encodeURIComponent(path)}`
+  const pagePaths = ['', '04. Source Code', folder.path, `${folder.path}/Summary`]
+  input.paths = pagePaths
+  input.snapshot = plan.snapshot
+  for (const path of pagePaths) {
+    const key = (path ? `/Live/${path}` : '/Live').replace(named, old)
+    const content = plan.pages.find(p => p.path === path).markdown
+    state.wiki.set(key, { content, etag: '"v1"' })
+    state.db.prepare('INSERT INTO publications VALUES(?,?,?,?,1,NULL)').run(route(key), owner, digest(content), '"v1"')
+  }
+  state.wiki.set(`${old}/Notes`, { content: 'Do not change', etag: '"manual"' })
+  provider.wikiClient = async () => async (path, cursor, move) => {
+    if (move) {
+      assert.match(path, /\/pagemoves$/)
+      assert.deepEqual(move, { path: old, newPath: named, newOrder: 2 })
+      for (const [key, value] of [...state.wiki]) if (key === old || key.startsWith(old + '/')) {
+        state.wiki.set(key.replace(old, named), value)
+        state.wiki.delete(key)
+      }
+      return { data: {} }
+    }
+    const key = new URLSearchParams(path.split('?')[1]).get('path')
+    const page = state.wiki.get(key)
+    if (!page) throw new DiscoveryError('Not found', 404)
+    return { data: { path: key, content: page.content, order: 2 }, etag: page.etag }
+  }
+  state.wiki.set(named, { content: 'Existing', etag: '"other"' })
+  await assert.rejects(call('compare'), /name conflict/)
+  state.wiki.delete(named)
+  const review = await call('compare')
+  assert.deepEqual(review.renames, [{ from: folder.legacyFolder, to: folder.path }])
+  input.token = review.token
+  input.audienceApproved = true
+  await assert.rejects(call('write'), { status: 409 })
+  assert.ok(state.wiki.has(old))
+  reports.length = 0
+  const result = await call('write', { renamesApproved: true })
+  assert.equal(result.renamed, 1)
+  assert.equal(result.unchanged, 4)
+  assert.deepEqual(reports.filter(r => r.phase === 'Publishing').map(r => r.completed), [0, 1, 2, 3, 4])
+  assert.equal(reports.at(-1).phase, 'Ordering pages')
+  assert.equal(state.wiki.get(`${named}/Notes`).content, 'Do not change')
+  assert.ok(!state.wiki.has(old))
+  assert.ok(state.db.prepare('SELECT 1 FROM publications WHERE target=?').get(route(`${named}/Summary`)))
+  assert.deepEqual((await call('compare')).renames, [])
 })
 
 test('order selected siblings numerically and alphabetically without moving unrelated pages', async () => {
@@ -479,6 +547,9 @@ test('bound imports resume after restart, retain revisions and expose links, not
   assert.equal(result.state, 'completed', result.error)
   assert.deepEqual(state.calls.filter(u => u.pathname.endsWith('/commits')).map(u => u.searchParams.get('searchCriteria.$skip')), ['0', '100'])
   assert.equal(result.pages.length, 7)
+  assert.ok(result.pages.some(p => p.label === 'Pipelines · pipelines'))
+  assert.ok(result.pages.some(p => p.label === 'Wiki · documents'))
+  assert.ok(result.pages.some(p => p.label === 'Work items · workItems'))
   const text = result.pages.map(p => p.markdown).join('\n')
   for (const item of ['101 commits', 'Feature revision 2', 'Merged feature', 'Build 19: failed', 'src/main.ts', '/Original'])
     assert.ok(text.includes(item), item)

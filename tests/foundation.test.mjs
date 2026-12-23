@@ -273,6 +273,9 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     await page.getByText(/^Metadata: completed · 2\/2/).waitFor()
     assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 2)
     await page.getByText('Markdown preview').waitFor()
+    await page.getByText('Repository · Customer API · Summary', { exact: true }).waitFor()
+    await page.getByText('Work items · Task', { exact: true }).waitFor()
+    await page.getByText('2 of 2 resources complete').waitFor()
     assert.equal(await types.getByRole('checkbox', { name: 'Bug' }).isChecked(), false)
     await page.locator('summary').filter({ hasText: 'Recent Changes' }).click()
     await page.locator('pre').filter({ hasText: 'Add export filters' }).waitFor()
@@ -365,6 +368,23 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     assert.ok(await syncNow.isDisabled())
     await page.getByText('Discard Changes').click()
     assert.ok(await syncNow.isEnabled())
+    const release = Promise.withResolvers()
+    await page.route('**/api/ado/refresh', async route => {
+      await release.promise
+      await route.fulfill({ json: { ...mockSelection, progress: { state: 'completed', total: 1, processed: 1 },
+        sync: { ...mockSelection.sync, state: 'running', processed: 50, steps: [
+          { binding: 'repo', name: 'App', kind: 'commit', state: 'completed' },
+          { binding: 'repo', name: 'App', kind: 'pullRequest', state: 'running' },
+          { binding: 'repo', name: 'App', kind: 'file', state: 'pending' }
+        ] } } })
+    })
+    await syncNow.click()
+    await page.getByText(/Starting sync for 1 resource · Repositories: 1/).waitFor()
+    release.resolve()
+    await page.getByText('0 of 1 resource complete').waitFor()
+    await page.getByText(/Reading: App · Pull requests/).waitFor()
+    assert.equal(await page.getByRole('progressbar').getAttribute('value'), '1')
+    assert.equal(await page.getByRole('progressbar').getAttribute('max'), '3')
     await page.route('**/api/ado/sources', route => route.fulfill({ json: [] }))
     await page.route('**/api/ado/selection', route => route.fulfill({ json: {
       ...mockSelection,
@@ -383,12 +403,18 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
         ? [{ id: 'one', name: 'Project.wiki' }] : [{ id: 'two', name: 'Team' }, { id: 'three', name: 'Docs' }]
     }] }))
     const actions = []
+    const finishPublish = Promise.withResolvers()
     await page.route('**/api/ado/workspace', route => {
       const body = route.request().postDataJSON()
       actions.push(body)
+      if (body.action === 'write') return finishPublish.promise.then(() =>
+        route.fulfill({ json: { published: 1, unchanged: 0, renamed: 1 } }))
+      if (body.action === 'progress') return route.fulfill({ json: {
+        progress: { phase: 'Publishing', completed: 1, total: 1 }
+      } })
       return route.fulfill({ json: body.action === 'generate'
-        ? { snapshot: 'snap', pages: [{ path: '', markdown: 'Preview' }], history: [] }
-        : { changes: [{ path: '', action: 'Create' }], token: 'review' } })
+        ? { snapshot: 'snap', pages: [{ path: '', markdown: 'Preview' }], linkCount: 0, history: [] }
+        : { changes: [{ path: '', action: 'Create' }], token: 'review', renames: [{ from: 'Repository abc', to: 'App' }] } })
     })
     await page.getByRole('button', { name: 'Wiki', exact: true }).click()
     await page.getByLabel('Dedicated root page').fill('New root')
@@ -410,11 +436,23 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
       assert.equal(action.wikiId, 'one')
     }
     await page.getByLabel(/All destination readers/).check()
+    assert.ok(await publish.isDisabled())
+    await page.getByLabel(/Rename these folders/).check()
     assert.ok(await publish.isEnabled())
     await page.getByLabel('Dedicated root page').fill('/Changed')
     assert.equal(await publish.count(), 0)
     await page.getByText(/preview is generated automatically/).waitFor()
     assert.equal(actions.at(-1).root, '/Changed')
+    await compare.click()
+    await page.getByLabel(/All destination readers/).check()
+    await page.getByLabel(/Rename these folders/).check()
+    page.once('dialog', dialog => dialog.accept())
+    await publish.click()
+    await page.getByText('Publishing · 1/1').waitFor()
+    assert.equal(await page.getByText(/Publish completed!/).count(), 0)
+    assert.equal(actions.find(a => a.action === 'write').runId, actions.find(a => a.action === 'progress').runId)
+    finishPublish.resolve()
+    await page.getByText(/Publish completed! 1\/1 pages verified/).waitFor()
     await page.getByRole('button', { name: 'Connections', exact: true }).click()
     await page.unroute('**/api/ado/test')
     await page.getByText('Personal access token').click()

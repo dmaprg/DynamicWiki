@@ -4,7 +4,7 @@ import type { SyncStatus, SyncStep } from '../../shared'
 import { discovery, DiscoveryError, object } from './ado.ts'
 import { readBoundPage } from './connectors.ts'
 import { digest, importPage, streams, type Scope } from './imports.ts'
-import { orderPages, outline, previews, publishPage } from './living-wiki.ts'
+import { folderRenames, orderPages, outline, previews, publishPage, wikiLinks } from './living-wiki.ts'
 import { projectReports } from './reports.ts'
 import { connections, transaction } from './storage.ts'
 import type { SyncConfig } from './sync-config.ts'
@@ -272,11 +272,14 @@ export async function processSync(db: DatabaseSync, services: Services) {
       const portal = new URL(config.portal)
       portal.searchParams.set('project', project)
       const pages = target.layout ? outline(generated, target.layout, portal.href, false,
-        projectReports(db, project, connection, undefined, bindings, started)) : generated
+        projectReports(db, project, connection, undefined, bindings, started),
+        wikiLinks(db, project, connection, target.wikiId)) : generated
       const position = Number(job.pageIndex)
       const page = pages[position]
       if (!page) throw new DiscoveryError('Publication plan changed.', 409)
       const remote = await discovery(writer, send).background(scope.organization, scope.instanceId, target.accountId, true)
+      if (target.layout && position === 0 && (await folderRenames(db, remote, `${project}:${connection}`, target, pages)).length)
+        throw new DiscoveryError('Review repository folder renames in the Wiki tab before scheduled publishing.', 409)
       await publishPage(db, remote, `${project}:${connection}`, target, page, active)
       if (position + 1 < pages.length) {
         if (active()) db.prepare(`UPDATE syncJobs SET pageIndex=pageIndex+1,lease=NULL,expires=NULL,

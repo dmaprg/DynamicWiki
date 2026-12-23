@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookOpen, Columns3, GitBranch, PlayCircle, PlugZap } from 'lucide-react'
 import type { AdoAuth, AdoSession, ConnectionHint, Project, Selection, SelectionItem } from '../../shared'
-import { SyncDetails, Wiki } from './workspace'
+import { SyncDetails, SyncProgress, Wiki } from './workspace'
 
 const groups = {
   sourceControl: { title: 'Repositories', icon: GitBranch },
@@ -70,6 +70,7 @@ export function Connections({ active, request, projects, onConnection, page, nav
   const sync = result?.sync
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [starting, setStarting] = useState('')
   const added = checked.filter(item => !contains(result?.selected ?? [], item))
   const removed = result?.selected.filter(item => !contains(checked, item)) ?? []
   const dirty = !!(added.length || removed.length)
@@ -165,6 +166,13 @@ export function Connections({ active, request, projects, onConnection, page, nav
     if (save && removed.length && !window.confirm(`Remove ${removed.length} resources from sync? ${
       deleteHistory ? 'Permanently delete their local history.' : 'Keep their local history.'} Azure DevOps will not be changed.`)) return
     const selectionId = sync?.id
+    if (action === 'refresh' || action === 'publish') {
+      const counts = Object.entries(groups).flatMap(([key, group]) => {
+        const count = checked.filter(item => item.capability === key).length
+        return count ? [`${group.title}: ${count}`] : []
+      })
+      setStarting(`Starting sync for ${checked.length} ${checked.length === 1 ? 'resource' : 'resources'} · ${counts.join(' · ')}. Checking access…`)
+    }
     setBusy(true)
     setResult(undefined)
     setSaved(false)
@@ -197,6 +205,7 @@ export function Connections({ active, request, projects, onConnection, page, nav
       clear()
       setError(e instanceof Error ? e.message : String(e))
     } finally {
+      setStarting('')
       setBusy(false)
     }
   }
@@ -347,14 +356,14 @@ export function Connections({ active, request, projects, onConnection, page, nav
     </>}
     </div>
     {error && <p role="alert">{error}</p>}
-    {busy && <p role="status">Loading…</p>}
+    {busy && <p role="status">{starting || 'Loading…'}</p>}
     {sync && session && <>
       <div className="sync" hidden={page === 'wiki'}>
         <h2>Living Wiki · {preparing ? 'Preparing resources' : progress?.error ? 'Setup failed' :
           sync.state === 'ready' ? 'Ready to sync' : sync.state}</h2>
         {dirty && <p>Showing the saved selection. Save or discard your changes before syncing.</p>}
         {!dirty && preparing && <p role="status">Preparing resources. Sync Now will become available automatically when setup finishes.</p>}
-        {!dirty && running && <p role="status">Sync is already in progress. Status updates automatically.</p>}
+        {!dirty && !preparing && sync.state !== 'ready' && <SyncProgress sync={sync}/>}
         {!dirty && progress?.state === 'failed' && <p className="warning">Retry setup with Save Selection in Connections.</p>}
         {!dirty && sync.state === 'ready' && progress?.state === 'completed' && <p>{
           sync.scheduled ? 'Automatic sync is scheduled.' : `Select Sync Now to read the selected resources as ${session?.account.name}.`}</p>}
@@ -390,7 +399,7 @@ export function Connections({ active, request, projects, onConnection, page, nav
           <ul>{sync.coverage.map((item, index) => <li key={index}>{item.name}: {item.count}</li>)}</ul>
           <h3>Markdown preview</h3>
           {sync.pages.map(page => <details key={page.path}>
-            <summary>{page.path}</summary><pre>{page.markdown}</pre>
+            <summary>{page.label ?? page.path}</summary><pre>{page.markdown}</pre>
           </details>)}
         </>}
         {page === 'connections' && <button onClick={() => navigate('sync')}>View synchronization details</button>}

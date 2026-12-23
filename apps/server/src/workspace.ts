@@ -1,15 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Comparison, RecordPage, WikiPlan } from '../../shared'
+import type { Comparison, PublishProgress, RecordPage, WikiPlan } from '../../shared'
 import { DiscoveryError, object, parseTarget, type discovery } from './ado.ts'
 import { selection } from './bindings.ts'
 import { digest } from './imports.ts'
-import { inspectPage, orderPages, outline, previews, publishPage } from './living-wiki.ts'
+import { folderRenames, inspectPage, orderPages, outline, publishPage, renameFolder, wikiLinks } from './living-wiki.ts'
 import { transaction } from './storage.ts'
 import { projectReports } from './reports.ts'
 import { applyApproval } from './sync.ts'
 import { readConfig, type Publisher, type SyncConfig } from './sync-config.ts'
 
 interface Settings {
+  progress?(value: PublishProgress): void
   config: SyncConfig | undefined
   locked: boolean
   reader: boolean
@@ -88,18 +89,18 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
   const validRoot = typeof root === 'string' && /^\/[a-z0-9][a-z0-9 _-]{0,70}$/i.test(root) && root === root.trim()
   if (sameWiki && !validRoot) throw new DiscoveryError('Choose a dedicated root page.', 400)
   const exclude = sameWiki && validRoot ? { wikiId, root } : undefined
-  const evidence = exclude ? previews(db, String(row.projectId), String(row.connectionId),
-    sync.state === 'completed' ? undefined : sync.started ?? undefined, exclude) : sync.pages
+  const links = wikiLinks(db, String(row.projectId), String(row.connectionId), exclude?.wikiId ?? '',
+    sync.state === 'completed' ? undefined : sync.started ?? undefined)
   const portal = new URL(settings.portal)
   portal.searchParams.set('project', String(row.projectId))
   const reports = sync.state === 'completed'
     ? projectReports(db, String(row.projectId), String(row.connectionId), inventory, selected) : undefined
-  const pages = outline(evidence, layout, portal.href, sync.state !== 'completed', reports)
+  const pages = outline(sync.pages, layout, portal.href, sync.state !== 'completed', reports, links)
   const snapshot = digest(JSON.stringify([id, sync.lastSuccess, layout, exclude, pages]))
   if (action === 'generate') {
     const history = db.prepare('SELECT * FROM wikiHistory WHERE owner=? ORDER BY rowid DESC LIMIT 100').all(owner)
       .map(r => ({ time: Number(r.time), destination: String(r.destination), path: String(r.path), result: String(r.result) }))
-    return { pages, snapshot, history } satisfies WikiPlan
+    return { pages, snapshot, history, linkCount: links.length } satisfies WikiPlan
   }
   if (auth !== 'entra' || sync.state !== 'completed' || body.snapshot !== snapshot ||
       !['compare', 'write'].includes(String(action)) || typeof projectId !== 'string' || typeof wikiId !== 'string' ||
@@ -120,21 +121,39 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
     .get(id, sync.lastSuccess)
   const versions: string[] = []
   const changes: Comparison['changes'] = []
-  for (const page of chosen) {
+  const report = (phase: PublishProgress['phase'], completed: number, total = chosen.length) =>
+    settings.progress?.({ phase, completed, total })
+  report('Checking pages', 0)
+  const renames = await folderRenames(db, remote, owner, target, chosen)
+  // Review and write the existing pages at their original paths before moving their parent.
+  const physical = chosen.map(page => {
+    const move = renames.find(r => r.from === page.legacyFolder)
+    return move ? { ...page, path: move.from + page.path.slice(move.to.length) } : page
+  })
+  for (const [index, page] of chosen.entries()) {
     if (!active()) throw new DiscoveryError('Snapshot changed. Generate again.', 409)
-    const { revision, before, identical } = await inspectPage(db, remote, owner, target, page, true)
+    const { revision, before, identical } = await inspectPage(db, remote, owner, target, physical[index]!, true)
     versions.push(revision)
     changes.push({ path: page.path, before, action: identical ? 'Unchanged' : before === null ? 'Create' : 'Replace' })
+    report('Checking pages', index + 1)
   }
-  const token = digest(JSON.stringify([snapshot, target, paths, versions]))
-  if (action === 'compare') return { token, changes } satisfies Comparison
-  if (action !== 'write' || body.audienceApproved !== true || body.token !== token)
+  const token = digest(JSON.stringify([snapshot, target, paths, versions, renames]))
+  if (action === 'compare') return { token, changes, renames } satisfies Comparison
+  if (action !== 'write' || body.audienceApproved !== true || body.token !== token ||
+      (renames.length && body.renamesApproved !== true))
     throw new DiscoveryError('Review the latest changes and confirm the destination audience.', 409)
   let published = 0
-  for (const [index, page] of chosen.entries()) {
+  report('Publishing', 0)
+  for (const [index, page] of physical.entries()) {
     const result = await publishPage(db, remote, owner, target, page, active, versions[index]!)
     if (result === 'published') published++
+    report('Publishing', index + 1)
   }
+  for (const [index, rename] of renames.entries()) {
+    report('Renaming folders', index, renames.length)
+    await renameFolder(db, remote, owner, target, rename, active)
+  }
+  report('Ordering pages', chosen.length)
   const moved = await orderPages(remote, target, chosen, active)
-  return { published, unchanged: chosen.length - published, moved }
+  return { published, unchanged: chosen.length - published, moved, renamed: renames.length }
 }
