@@ -6,6 +6,7 @@ import { digest } from './imports.ts'
 import { folderRenames, inspectPage, orderPages, outline, publishPage, renameFolder, wikiLinks } from './living-wiki.ts'
 import { transaction } from './storage.ts'
 import { projectReports } from './reports.ts'
+import { searchRecords } from './search.ts'
 import { importOverview } from './wiki-import.ts'
 import { applyApproval } from './sync.ts'
 import { readConfig, type Publisher, type SyncConfig } from './sync-config.ts'
@@ -30,6 +31,7 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
   if (typeof accountId !== 'string' || typeof instanceId !== 'string')
     throw new DiscoveryError('Test the connection again to verify the account.', 403)
   const id = sync.id
+  if (action === 'search') return searchRecords(db, sync, body)
   const row = db.prepare('SELECT projectId,connectionId FROM metadataJobs WHERE id=?').get(id)!
   const owner = `${row.projectId}:${row.connectionId}`
   if (action === 'records') {

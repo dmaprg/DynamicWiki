@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { AdoAuth, AdoSession, Comparison, Layout, RecordPage, Resource, ResourceGroup,
-  PublishProgress, SelectionItem, SyncStatus, SyncStep, WikiPlan } from '../../shared'
+  PublishProgress, SearchPage, SelectionItem, SyncStatus, SyncStep, WikiPlan } from '../../shared'
 
 interface Props {
   sync: SyncStatus
@@ -51,6 +51,60 @@ export function SyncProgress({ sync }: { sync: SyncStatus }) {
   </div>
 }
 
+function RecordSearch({ sync, workspace }: Pick<Props, 'sync' | 'workspace'>) {
+  const { busy, run, status } = useOperation()
+  const [binding, setBinding] = useState('')
+  const [result, setResult] = useState<{ page: SearchPage; offset: number; filters: object }>()
+  const resources = new Map(sync.steps.map(step => [step.binding, step.name]))
+  const kinds = new Set(sync.steps.filter(step => !binding || step.binding === binding).map(step => step.kind))
+  function search(filters: object, offset: number) {
+    setResult(undefined)
+    void run(async () => {
+      const page = await workspace<SearchPage>('search', { ...filters, offset })
+      setResult({ page, offset, filters })
+    })
+  }
+  return <article className="selection">
+    <h3>Search synced records</h3>
+    <p>Search current IDs, titles and paths in this selection. File and Wiki bodies are not indexed.</p>
+    <form onChange={() => setResult(undefined)} onSubmit={event => {
+      event.preventDefault()
+      const filters = new FormData(event.currentTarget)
+      search({ ...Object.fromEntries(filters), exact: filters.has('exact') }, 0)
+    }}>
+      <fieldset disabled={busy}>
+        <label>Search term<input name="query" type="search" required maxLength={160} placeholder="ID, title or path"/></label>
+        <label><input type="checkbox" name="exact"/> Exact ID only</label>
+        <label>Resource<select name="binding" value={binding} onChange={event => setBinding(event.target.value)}>
+          <option value="">All resources</option>
+          {[...resources].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select></label>
+        <label>Record type<select name="kind" key={binding}>
+          <option value="">All types</option>
+          {[...kinds].map(kind => <option key={kind} value={kind}>{operations[kind]}</option>)}
+        </select></label>
+        <label>From (UTC)<input type="date" name="from"/></label>
+        <label>Through (UTC)<input type="date" name="to"/></label>
+        <button>Search</button>
+      </fieldset>
+    </form>
+    {status}
+    {result && <>
+      {!result.page.records.length && <p role="status">No matching records in this selection.</p>}
+      <ol start={result.offset + 1}>{result.page.records.map((record, index) => <li key={index}>
+        <a href={record.url} target="_blank" rel="noreferrer">{record.title}</a>
+        {' · '}{record.source} · {operations[record.kind]} · {record.id}
+        {record.date && ` · ${new Date(record.date).toLocaleString()}`}
+        <details><summary>Imported version</summary><code>{record.version}</code></details>
+      </li>)}</ol>
+      {!!(result.offset || result.page.more) && <div className="actions">
+        <button disabled={!result.offset} onClick={() => search(result.filters, result.offset - 50)}>Previous</button>
+        <button disabled={!result.page.more} onClick={() => search(result.filters, result.offset + 50)}>Next</button>
+      </div>}
+    </>}
+  </article>
+}
+
 export function SyncDetails({ sync, auth, workspace, refresh, retry, wiki }: Props & { retry(): void; wiki(): void }) {
   const { busy, run, status } = useOperation()
   const [browser, setBrowser] = useState<{ step: SyncStep; offset: number; page: RecordPage }>()
@@ -65,6 +119,7 @@ export function SyncDetails({ sync, auth, workspace, refresh, retry, wiki }: Pro
   const failed = sync.steps.filter(step => step.state === 'failed' || step.state === 'interrupted')
   return <>
     <h2>Imported data</h2>
+    {sync.state === 'completed' && <RecordSearch key={`${sync.id}:${sync.lastSuccess}`} sync={sync} workspace={workspace}/>}
     {sync.state !== 'completed' && <p className="warning">Publishing requires a complete scan. This is not a Wiki permission check.
       Counts include only current records seen in this scan.</p>}
     {failed.length > 0 && <article className="selection">

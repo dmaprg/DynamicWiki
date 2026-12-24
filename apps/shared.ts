@@ -95,6 +95,11 @@ export interface RecordPage {
   more: boolean
 }
 
+export interface SearchPage {
+  records: (RecordPage['records'][number] & { source: string; kind: string; version: string })[]
+  more: boolean
+}
+
 export type Layout = 'standard' | 'full'
 export interface WikiPlan {
   importedCount: number

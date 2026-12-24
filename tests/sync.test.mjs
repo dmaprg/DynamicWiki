@@ -218,6 +218,63 @@ test('missing resource operations continue, incomplete data is browsable and ret
   await assert.rejects(workspace(state.db, provider, query, settings), { status: 403 })
 })
 
+test('search matches literal mixed text, exact IDs, current versions, UTC dates and bounded pages', async t => {
+  const { id, state, scope, provider, drain, config } = await fixture(t)
+  const search = (query, extra = {}) => workspace(state.db, provider,
+    { ...scope, selectionId: id, action: 'search', query, ...extra }, { config })
+  await assert.rejects(search('Title'), { status: 409 })
+  const sync = await drain()
+  state.db.prepare(`UPDATE imports SET title=? WHERE externalId='sha0'`).run('订单管理 MCT-123 Foo.Bar() "quoted"')
+  for (const term of ['订单', '单', '订单管理', 'MCT-123', 'foo.bar()', '"quoted"']) {
+    const page = await search(term)
+    assert.deepEqual(page.records.map(r => r.id), ['sha0'])
+  }
+  assert.equal((await search('Foo OR Title')).records.length, 0)
+  assert.equal((await search('sha1', { exact: true })).records.length, 1)
+  assert.equal((await search('Title', { exact: true })).records.length, 0)
+  assert.equal((await search('11', { exact: true, kind: 'workItem' })).records[0].version, '2')
+  assert.equal((await search('Feature revision 1')).records.length, 0)
+  assert.equal((await search('Private source page body')).records.length, 0)
+  const binding = sync.steps.find(step => step.kind === 'commit').binding
+  const filters = { binding, kind: 'commit', from: '2026-01-01', to: '2026-01-01' }
+  const first = await search('Title', filters)
+  const second = await search('Title', { ...filters, offset: 50 })
+  assert.equal(first.more, true)
+  assert.equal(second.more, false)
+  assert.equal(new Set([...first.records, ...second.records].map(r => r.id)).size, 100)
+  assert.equal((await search('Title', { from: '2026-01-02' })).records.length, 0)
+  await assert.rejects(search('Title', { from: '2026-02-30' }), { status: 400 })
+})
+
+test('search isolates same-name records across projects and identities and fails closed after revocation', async t => {
+  const { id, state, scope, provider, drain, config } = await fixture(t)
+  await drain()
+  const other = { ...scope, accountId: 'second', localProjectId: projects(state.db).create('Second').id,
+    projectId: '22222222-2222-4222-8222-222222222222' }
+  const second = { ...provider, test: async () => ({ instanceId: 'instance', account: { id: 'second' },
+    projects: [{ id: other.projectId }] }) }
+  const saved = await selection(state.db, second, { ...other, revision: null,
+    selected: [{ capability: 'sourceControl', resourceId: '1' }] }, true)
+  commitBatch(state.db, claim(state.db, Date.now() + 1000), () => Date.now())
+  const otherId = saved.sync.id
+  const binding = state.db.prepare('SELECT id FROM resourceBindings WHERE projectId=?').get(other.localProjectId).id
+  state.db.prepare(`UPDATE syncJobs SET state='completed',approval='manual',lastSuccess=1 WHERE id=?`).run(otherId)
+  state.db.prepare(`INSERT INTO imports VALUES (?,'commit','private','v2','Title 1','https://example.invalid/other',NULL,1,1)`).run(binding)
+  const search = (ado, source, selectionId, extra = {}) => workspace(state.db, ado,
+    { ...source, selectionId, action: 'search', query: 'Title 1', ...extra }, { config })
+  const own = await search(provider, scope, id)
+  assert.ok(own.records.length > 0 && own.records.every(r => r.id !== 'private'))
+  const visible = await search(second, other, otherId)
+  assert.deepEqual(visible.records.map(r => r.id), ['private'])
+  assert.equal(visible.more, false)
+  await assert.rejects(search(provider, scope, otherId), { status: 409 })
+  await assert.rejects(search(provider, scope, id, { binding }), { status: 400 })
+  await assert.rejects(search(second, scope, id), { status: 409 })
+  state.read = false
+  await assert.rejects(search(provider, scope, id), { status: 403 })
+  await assert.rejects(search(second, other, otherId), { status: 403 })
+})
+
 test('MCT stays read-only for interactive and scheduled Wiki writes and page moves', async () => {
   const ado = discovery('writer', async (url, options) => {
     assert.equal(options.method, undefined)
@@ -675,6 +732,35 @@ test('bound imports resume after restart, retain revisions and expose links, not
   assert.equal((await selection(state.db, provider, scope, false, config)).sync, undefined)
   assert.equal(status().state, 'failed')
   await assert.rejects(selection(state.db, provider, { ...scope, selectionId: id }, false, config, 'publish'), { status: 403 })
+})
+
+test('out-of-order hints cannot roll back coverage and polling recovers an unannounced commit', async t => {
+  const { state, services, config, drain } = await fixture(t, ['sourceControl'])
+  const send = services.send
+  const commits = []
+  services.send = async (url, options) => {
+    if (!url.pathname.endsWith('/commits')) return send(url, options)
+    const start = Date.parse(url.searchParams.get('searchCriteria.fromDate') ?? '1970-01-01')
+    const end = Date.parse(url.searchParams.get('searchCriteria.toDate'))
+    return data({ value: commits.filter(c => start <= Date.parse(c.committer.date) && Date.parse(c.committer.date) <= end) })
+  }
+  const initial = await drain()
+  const delayed = new Date(initial.coveredThrough - 1000).toISOString()
+  state.now += 5000
+  const recent = new Date(state.now).toISOString()
+  commits.push({ commitId: 'new', comment: 'New', committer: { date: recent } })
+  const hint = { ...event, createdDate: recent }
+  assert.ok(hook(state.db, hint, config).queued)
+  const latest = await drain()
+  state.now += 5000
+  assert.ok(hook(state.db, { ...event, id: 'late', createdDate: delayed }, config).queued)
+  assert.equal(hook(state.db, hint, config).queued, false)
+  assert.ok((await drain()).coveredThrough >= latest.coveredThrough)
+  commits.push({ commitId: 'missed', comment: 'Missed', committer: { date: delayed } })
+  state.now += 900001
+  assert.equal((await drain()).state, 'completed')
+  assert.deepEqual(state.db.prepare("SELECT externalId FROM imports WHERE kind='commit' ORDER BY externalId")
+    .all().map(r => r.externalId), ['missed', 'new'])
 })
 
 test('event deduplication, overlap, retries and complete-scan reconciliation preserve history', async t => {
