@@ -6,6 +6,7 @@ import { digest } from './imports.ts'
 import { folderRenames, inspectPage, orderPages, outline, publishPage, renameFolder, wikiLinks } from './living-wiki.ts'
 import { transaction } from './storage.ts'
 import { projectReports } from './reports.ts'
+import { importOverview } from './wiki-import.ts'
 import { applyApproval } from './sync.ts'
 import { readConfig, type Publisher, type SyncConfig } from './sync-config.ts'
 
@@ -95,13 +96,27 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
   portal.searchParams.set('project', String(row.projectId))
   const reports = sync.state === 'completed'
     ? projectReports(db, String(row.projectId), String(row.connectionId), inventory, selected) : undefined
-  const pages = outline(sync.pages, layout, portal.href, sync.state !== 'completed', reports, links)
-  const snapshot = digest(JSON.stringify([id, sync.lastSuccess, layout, exclude, pages]))
+  const copying = body.copyOverview === true
+  const pages = outline(sync.pages, layout, portal.href, sync.state !== 'completed', reports, copying ? [] : links)
+  let importedCount = 0
+  if (copying) {
+    const documents = inventory.find(group => group.capability === 'documents')
+    const source = documents?.ok && documents.items.find(item => item.name.toLowerCase() === 'mct.wiki' &&
+      selected.some(s => s.capability === 'documents' && s.resourceId === item.id))
+    if (!source || auth !== 'entra' || sync.state !== 'completed' || typeof body.projectId !== 'string' ||
+        typeof projectId !== 'string' || typeof wikiId !== 'string' || root !== '/DynamicWiki-MCT-Live' || sameWiki)
+      throw new DiscoveryError('Select MCT.wiki, complete sync and choose Devops /DynamicWiki-MCT-Live for staging.', 403)
+    const read = await ado.interactive(auth, organization, instanceId, accountId)
+    importedCount = await importOverview(read, organization, body.projectId, source.id, projectId, wikiId, links, pages, layout)
+  }
+  const snapshot = digest(JSON.stringify([id, sync.lastSuccess, layout, exclude, copying && [projectId, wikiId, root], pages]))
   if (action === 'generate') {
     const history = db.prepare('SELECT * FROM wikiHistory WHERE owner=? ORDER BY rowid DESC LIMIT 100').all(owner)
       .map(r => ({ time: Number(r.time), destination: String(r.destination), path: String(r.path), result: String(r.result) }))
-    return { pages, snapshot, history, linkCount: links.length } satisfies WikiPlan
+    return { pages, snapshot, history, linkCount: copying ? 0 : links.length, importedCount } satisfies WikiPlan
   }
+  if (copying && body.snapshot !== snapshot)
+    throw new DiscoveryError('Source content or the snapshot changed. Regenerate the preview and compare again.', 409)
   if (auth !== 'entra' || sync.state !== 'completed' || body.snapshot !== snapshot ||
       !['compare', 'write'].includes(String(action)) || typeof projectId !== 'string' || typeof wikiId !== 'string' ||
       !/^[a-z0-9-]+$/i.test(wikiId) || !validRoot || !Array.isArray(paths) || !paths.length)
@@ -132,13 +147,16 @@ export async function workspace(db: DatabaseSync, ado: ReturnType<typeof discove
   })
   for (const [index, page] of chosen.entries()) {
     if (!active()) throw new DiscoveryError('Snapshot changed. Generate again.', 409)
-    const { revision, before, identical } = await inspectPage(db, remote, owner, target, physical[index]!, true)
+    const { revision, before, identical, manualEdit } = await inspectPage(db, remote, owner, target, physical[index]!, true)
     versions.push(revision)
-    changes.push({ path: page.path, before, action: identical ? 'Unchanged' : before === null ? 'Create' : 'Replace' })
+    changes.push({ path: page.path, before, action: copying && manualEdit ? 'Review' :
+      identical ? 'Unchanged' : before === null ? 'Create' : 'Replace' })
     report('Checking pages', index + 1)
   }
   const token = digest(JSON.stringify([snapshot, target, paths, versions, renames]))
   if (action === 'compare') return { token, changes, renames } satisfies Comparison
+  if (changes.some(c => c.action === 'Review'))
+    throw new DiscoveryError('Destination edits are protected. Resolve or deselect the flagged pages and compare again.', 409)
   if (action !== 'write' || body.audienceApproved !== true || body.token !== token ||
       (renames.length && body.renamesApproved !== true))
     throw new DiscoveryError('Review the latest changes and confirm the destination audience.', 409)

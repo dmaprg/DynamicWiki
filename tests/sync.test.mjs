@@ -58,6 +58,8 @@ async function fixture(t, capabilities = resources, auth = 'pat') {
     if (url.pathname.endsWith('/connectionData'))
       return data({ instanceId: 'instance', authenticatedUser: { id: publisher ? state.writer : state.reader } })
     if (publisher) {
+      if (url.pathname.endsWith('/projects/destination')) return data({ id: 'destination', name: 'Devops' })
+      if (url.pathname.endsWith('/wikis/target')) return data({ id: 'target', projectId: 'destination', name: 'Devops.wiki' })
       assert.equal(url.pathname, '/org/destination/_apis/wiki/wikis/target/pages')
       const path = url.searchParams.get('path')
       assert.ok(path.startsWith('/Demo/'))
@@ -216,6 +218,117 @@ test('missing resource operations continue, incomplete data is browsable and ret
   await assert.rejects(workspace(state.db, provider, query, settings), { status: 403 })
 })
 
+test('MCT stays read-only for interactive and scheduled Wiki writes and page moves', async () => {
+  const ado = discovery('writer', async (url, options) => {
+    assert.equal(options.method, undefined)
+    if (url.pathname.endsWith('/connectionData')) return data({ instanceId: 'instance', authenticatedUser: { id: 'viewer' } })
+    if (url.pathname.endsWith(`/projects/${upstream}`)) return data({ id: upstream, name: 'McT' })
+    return data({ id: '3', name: 'Other', projectId: upstream })
+  }, async () => 'Bearer viewer')
+  for (const get of [await ado.wikiClient('org', 'instance', 'viewer'), await ado.background('org', 'instance', 'viewer', true)]) {
+    const api = `${upstream}/_apis/wiki/wikis/3`
+    await assert.rejects(get(`${api}/pages?path=%2FLive`, undefined, { content: 'No', etag: null }), /read-only/)
+    await assert.rejects(get(`${api}/pagemoves`, undefined, { path: '/Live', newPath: '/Live', newOrder: 1 }), /read-only/)
+  }
+})
+
+test('MCT staging copies only reviewed Markdown, updates managed pages and blocks manual edits', async t => {
+  const { id, state, scope, provider, drain, config } = await fixture(t, resources, 'entra')
+  await drain()
+  const destinationId = '22222222-2222-4222-8222-222222222222'
+  const root = '/DynamicWiki-MCT-Live'
+  const input = { ...scope, selectionId: id, layout: 'standard', destinationId, wikiId: 'target', root, copyOverview: true }
+  const call = (action, extra = {}) => workspace(state.db, provider, { ...input, action, ...extra }, { portal: config.portal, config })
+  const sourceResources = provider.resources
+  provider.resources = async body => {
+    if (body.projectId === destinationId) return [{ capability: 'documents', ok: true, items: [{ id: 'target', name: 'DevOps.wiki' }] }]
+    const groups = await sourceResources()
+    groups[2].items[0].name = 'MCT.wiki'
+    return groups
+  }
+  const overview = '/MCT Overview'
+  const setup = `${overview}/Dev Setup`
+  const source = new Map([[overview, '# Welcome\n\n[Setup](/MCT%20Overview/Dev%20Setup#start)\n![A](/.attachments/a.png)'],
+    [setup, '## Start\n\n`[demo](/foo)`\n```\n![demo](/.attachments/b.png)\n```'],
+    [`${setup}/FAQ`, 'More details'], [`${overview}/Notes`, 'Notes']])
+  const add = state.db.prepare(`INSERT INTO imports SELECT bindingId,kind,?,'v',?,url,occurredAt,seen,1 FROM imports WHERE kind='page' LIMIT 1`)
+  for (const path of [...source.keys(), '/MCT Overview Extra', '/DynamicWiki-MCT-Live/Generated']) add.run(path, path)
+  let project = 'Devops'
+  let failure = 0
+  const bodyReads = []
+  provider.interactive = async () => async (path, cursor, write) => {
+    assert.equal(write, undefined)
+    if (path.startsWith('_apis/projects/')) {
+      const id = path.split('/').at(-1)
+      return { data: { id, name: id === upstream ? 'MCT' : project } }
+    }
+    if (!path.includes('?')) return { data: { id: path.split('/').at(-1), projectId: path.split('/')[0],
+      name: path.startsWith(upstream) ? 'MCT.wiki' : 'DevOps.wiki', type: 'projectWiki', repositoryId: 'repo' } }
+    assert.ok(path.startsWith(`${upstream}/_apis/wiki/wikis/3/pages?`))
+    const query = new URLSearchParams(path.split('?')[1])
+    assert.equal(query.get('includeContent'), 'true')
+    const name = query.get('path')
+    assert.ok(source.has(name))
+    if (failure) throw new DiscoveryError('Cannot read source', failure)
+    bodyReads.push(name)
+    return { data: { path: name, content: source.get(name) } }
+  }
+  provider.wikiClient = async () => async (route, cursor, write) => {
+    assert.ok(route.startsWith(`${destinationId}/_apis/wiki/wikis/target/pages?`))
+    const path = new URLSearchParams(route.split('?')[1]).get('path')
+    assert.ok(path === root || path.startsWith(`${root}/`))
+    const current = state.wiki.get(path)
+    if (write) {
+      assert.equal(write.etag, current?.etag ?? null)
+      state.wiki.set(path, { content: write.content, etag: String(++state.writes) })
+    } else if (!current) throw new DiscoveryError('Missing', 404)
+    const { content, etag } = state.wiki.get(path)
+    return { data: { path, content }, etag }
+  }
+  await assert.rejects(call('generate', { root: '/DynamicWiki-MCT' }), { status: 403 })
+  project = 'MCT'
+  await assert.rejects(call('generate'), { status: 403 })
+  project = 'Devops'
+  await call('generate', { copyOverview: false })
+  assert.equal(bodyReads.length, 0)
+  for (failure of [403, 404, 429]) await assert.rejects(call('generate'), { status: failure })
+  failure = 0
+  const plan = await call('generate')
+  assert.equal(plan.importedCount, 4)
+  assert.deepEqual(new Set(bodyReads), new Set(source.keys()))
+  const copied = path => plan.pages.find(p => p.importedFrom === path)
+  assert.equal(copied(setup).markdown, source.get(setup))
+  assert.match(copied(`${setup}/FAQ`).path, /Getting Started\/Development Setup\/Dev Setup\/FAQ$/)
+  assert.match(copied(overview).markdown, /\/DynamicWiki-MCT-Live\/02\.%20Getting%20Started\/Development%20Setup\/Dev%20Setup#start/)
+  assert.ok(copied(overview).markdown.includes(`org/${upstream}/_apis/git/repositories/repo/items?path=%2F.attachments%2Fa.png`))
+  assert.ok(plan.pages.every(p => !p.markdown.includes('Related Wiki links')))
+  const notes = `${overview}/Notes`
+  const dest = `${root}/Imported${notes}`
+  input.paths = ['', 'Imported', `Imported${overview}`, `Imported${notes}`]
+  input.snapshot = plan.snapshot
+  input.audienceApproved = true
+  state.wiki.set(`${root}/Manual`, { content: 'Keep' })
+  const publish = async () => call('write', { token: (await call('compare')).token })
+  assert.equal((await publish()).published, 4)
+  assert.equal((await publish()).unchanged, 4)
+  source.set(notes, 'Revised')
+  await assert.rejects(call('compare'), /Source content/)
+  input.snapshot = (await call('generate')).snapshot
+  assert.equal((await publish()).published, 1)
+  assert.equal(state.wiki.get(dest).content, 'Revised')
+  const review = await call('compare')
+  state.wiki.set(dest, { content: 'Human edit', etag: 'manual' })
+  await assert.rejects(call('write', { token: review.token }), { status: 409 })
+  assert.equal((await call('compare')).changes.at(-1).action, 'Review')
+  await assert.rejects(publish(), /protected/)
+  state.db.prepare('UPDATE imports SET current=0 WHERE title=?').run(notes)
+  input.snapshot = (await call('generate')).snapshot
+  input.paths.pop()
+  assert.equal((await publish()).published, 0)
+  assert.equal(state.wiki.get(dest).content, 'Human edit')
+  assert.equal(state.wiki.get(`${root}/Manual`).content, 'Keep')
+})
+
 test('Entra publication recreates deleted pages, replaces reviewed edits and preserves unrelated pages', async t => {
   const { id, state, scope, provider, drain, config } = await fixture(t, resources, 'entra')
   await drain()
@@ -231,6 +344,8 @@ test('Entra publication recreates deleted pages, replaces reviewed edits and pre
     assert.equal(options.headers.Authorization, 'Bearer viewer')
     if (url.pathname.endsWith('/connectionData'))
       return data({ instanceId: 'instance', authenticatedUser: { id: 'viewer' } })
+    if (url.pathname.endsWith(`/projects/${destinationId}`)) return data({ id: destinationId, name: 'Devops' })
+    if (url.pathname.endsWith('/wikis/target')) return data({ id: 'target', projectId: destinationId, name: 'Devops.wiki' })
     assert.equal(url.pathname, `/org/${destinationId}/_apis/wiki/wikis/target/pages`)
     const path = url.searchParams.get('path')
     const current = state.wiki.get(path)

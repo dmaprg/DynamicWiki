@@ -322,7 +322,8 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     await page.getByText('Microsoft Entra ID', { exact: true }).click()
     await page.route('**/api/ado/test', route => route.fulfill({ json: {
       organization: 'org', instanceId: 'example', account: { id: 'viewer', name: 'Reader' },
-      projects: [{ id: 'first', name: 'First' }, { id: 'last', name: 'Last' }]
+      projects: [{ id: 'first', name: 'First' }, { id: 'last', name: 'MCT' },
+        { id: 'other', name: 'Other' }, { id: 'stage', name: 'Devops' }]
     } }))
     await page.getByText('Test connection').click()
     await page.getByLabel(/Azure DevOps project/).selectOption('last')
@@ -388,7 +389,7 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     await page.route('**/api/ado/sources', route => route.fulfill({ json: [] }))
     await page.route('**/api/ado/selection', route => route.fulfill({ json: {
       ...mockSelection,
-      groups: [...mockSelection.groups, { capability: 'documents', ok: true, items: [{ id: 'one', name: 'Project.wiki' }] }],
+      groups: [...mockSelection.groups, { capability: 'documents', ok: true, items: [{ id: 'one', name: 'MCT.wiki' }] }],
       selected: [...mockSelection.selected, { capability: 'documents', resourceId: 'one' }],
       sync: { ...mockSelection.sync, state: 'completed', coverage: [], pages: [{ path: 'Overview', markdown: 'Preview' }] }
     } }))
@@ -407,6 +408,10 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     await page.route('**/api/ado/workspace', route => {
       const body = route.request().postDataJSON()
       actions.push(body)
+      if (body.copyOverview) return route.fulfill({ json: body.action === 'generate'
+        ? { snapshot: 'copy', pages: [{ path: '', markdown: 'Preview' },
+          { path: 'Imported', importedFrom: '/MCT Overview', markdown: 'Source body' }], importedCount: 1, history: [] }
+        : { changes: [{ path: 'Imported', action: 'Review', before: 'Manual' }], token: 'conflict', renames: [] } })
       if (body.action === 'write') return finishPublish.promise.then(() =>
         route.fulfill({ json: { published: 1, unchanged: 0, renamed: 1 } }))
       if (body.action === 'progress') return route.fulfill({ json: {
@@ -418,7 +423,7 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     })
     await page.getByRole('button', { name: 'Wiki', exact: true }).click()
     await page.getByLabel('Dedicated root page').fill('New root')
-    await page.getByLabel('Destination project').selectOption('last')
+    await page.getByLabel('Destination project').selectOption('other')
     await page.getByLabel('Destination Wiki').selectOption('three')
     await page.getByLabel('Destination project').selectOption('first')
     await page.getByText(/This Wiki is also a source.*New root/).waitFor()
@@ -453,6 +458,17 @@ test('first-run UI creates a project, saves two bindings and verifies worker com
     assert.equal(actions.find(a => a.action === 'write').runId, actions.find(a => a.action === 'progress').runId)
     finishPublish.resolve()
     await page.getByText(/Publish completed! 1\/1 pages verified/).waitFor()
+    assert.ok(await page.getByLabel('Destination project').locator('option[value="last"]').isDisabled())
+    await page.getByLabel('Destination project').selectOption('stage')
+    await page.getByLabel('Destination Wiki').selectOption('three')
+    await page.getByLabel('Dedicated root page').fill('/DynamicWiki-MCT-Live')
+    await page.getByLabel(/Copy MCT Overview/).check()
+    await page.getByText('/MCT Overview → Imported').click()
+    await page.getByText('Source body', { exact: true }).waitFor()
+    await compare.click()
+    await page.getByText(/destination edits protected/).waitFor()
+    await page.getByLabel(/All destination readers/).check()
+    assert.ok(await publish.isDisabled())
     await page.getByRole('button', { name: 'Connections', exact: true }).click()
     await page.unroute('**/api/ado/test')
     await page.getByText('Personal access token').click()

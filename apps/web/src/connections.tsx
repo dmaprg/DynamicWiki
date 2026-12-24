@@ -407,6 +407,7 @@ export function Connections({ active, request, projects, onConnection, page, nav
           refresh={() => load(session)} retry={() => load(session, 'retry')} wiki={() => navigate('wiki')}/>}
       </div>
       {!dirty && <div hidden={page !== 'wiki'}><Wiki key={`${sync.id}:${bottleneckDays}`} sync={sync} auth={auth} session={session}
+        sourceProject={session.projects.find(project => project.id === selected)?.name ?? ''}
         visible={page === 'wiki'} sources={result.selected}
         workspace={workspace} refresh={() => load(session)}
         discover={projectId => request('ado/resources', { ...scope, projectId })}/></div>}

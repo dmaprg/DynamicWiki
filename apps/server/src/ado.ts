@@ -95,6 +95,43 @@ type Query = { query: string }
 type WikiWrite = { content: string; etag: string | null }
 type WikiMove = { path: string; newPath: string; newOrder: number }
 
+type AdoRead = (path: string) => Promise<{ data: unknown }>
+
+export async function wikiIdentity(read: AdoRead, project: string, wiki: string) {
+  if (!/^[a-z0-9-]+$/i.test(project) || !/^[a-z0-9-]+$/i.test(wiki))
+    throw new DiscoveryError('Choose a valid project and Wiki.', 400)
+  const { data: info } = await read(`_apis/projects/${project}`)
+  if (!object(info) || typeof info.name !== 'string' || !info.name || typeof info.id !== 'string' ||
+      info.id.toLowerCase() !== project.toLowerCase())
+    throw new DiscoveryError('Cannot verify the Azure DevOps project ID.', 403)
+  const { data } = await read(`${project}/_apis/wiki/wikis/${wiki}`)
+  if (!object(data) || typeof data.id !== 'string' || data.id.toLowerCase() !== wiki.toLowerCase() ||
+      typeof data.projectId !== 'string' || data.projectId.toLowerCase() !== project.toLowerCase() ||
+      typeof data.name !== 'string')
+    throw new DiscoveryError('Cannot verify the Wiki belongs to this project.', 403)
+  return { project: info.name.toLowerCase(), name: data.name.toLowerCase(), repositoryId: data.repositoryId, type: data.type }
+}
+
+type AdoRequest = (path: string, cursor?: string, body?: Query | WikiWrite | WikiMove) =>
+  Promise<{ data: unknown; next: string | null; etag: string | null }>
+
+function writableWiki(get: AdoRequest): AdoRequest {
+  let verified = ''
+  return async (path: string, cursor?: string, body?: Query | WikiWrite | WikiMove) => {
+    if (body && !('query' in body)) {
+      const route = /^([a-z0-9-]+)\/_apis\/wiki\/wikis\/([a-z0-9-]+)\/(?:pages\?|pagemoves$)/i.exec(path)
+      if (!route) throw new DiscoveryError('Invalid destination Wiki route.', 400)
+      if (verified !== route[0]) {
+        const destination = await wikiIdentity(get, route[1]!, route[2]!)
+        if (destination.project === 'mct' || destination.name === 'mct.wiki')
+          throw new DiscoveryError('MCT is read-only. Publish to Devops instead.', 403)
+        verified = route[0]
+      }
+    }
+    return get(path, cursor, body)
+  }
+}
+
 export function discovery(pat: string | undefined, send: typeof fetch = fetch, signIn = authorize) {
   async function client(auth: 'entra' | 'pat', organization: string) {
     const authorization = await signIn(auth, pat)
@@ -184,7 +221,7 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
       const remote = await client('entra', parseTarget({ auth: 'entra', organization }).organization)
       if (remote.account.id !== accountId || remote.instanceId !== instanceId)
         throw new DiscoveryError('Account changed. Test the connection again.', 409)
-      return remote.get
+      return writableWiki(remote.get)
     },
     async interactive(auth: 'entra' | 'pat', organization: string, instanceId: string, accountId: string) {
       const target = parseTarget({ auth, organization })
@@ -201,6 +238,7 @@ export function discovery(pat: string | undefined, send: typeof fetch = fetch, s
       const remote = await client('pat', target.organization)
       if (remote.account.id !== accountId || remote.instanceId !== instanceId)
         throw new DiscoveryError('Background identity or organization changed.', 403)
+      if (allowWrite) return writableWiki(remote.get)
       return (path: string, cursor?: string, body?: Query | WikiWrite | WikiMove) => {
         if (body && !('query' in body) && !allowWrite) throw new DiscoveryError('This identity is read-only.', 403)
         return remote.get(path, cursor, body)

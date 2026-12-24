@@ -59,17 +59,17 @@ export function previews(db: DatabaseSync, project: string, connection: string, 
 declare const DW_OUTLINES: string[]
 
 export function wikiLinks(db: DatabaseSync, project: string, connection: string, destination: string, scan?: number) {
-  return db.prepare(`SELECT v.name,i.title,i.url FROM resourceBindings b
+  return db.prepare(`SELECT b.resourceId,v.name,i.title,i.url FROM resourceBindings b
     JOIN metadataVersions v ON v.bindingId=b.id AND v.version=b.currentVersion
     JOIN imports i ON i.bindingId=b.id AND i.kind='page' AND i.current=1
     WHERE b.projectId=? AND b.connectionId=? AND b.active=1 AND b.capability='documents'
       AND b.resourceId<>? COLLATE NOCASE AND (? IS NULL OR i.seen=?)
     ORDER BY v.name,i.title,i.url`).all(project, connection, destination, scan ?? null, scan ?? null)
-    .map(r => ({ wiki: String(r.name), path: String(r.title), url: String(r.url) }))
+    .map(r => ({ wikiId: String(r.resourceId), wiki: String(r.name), path: String(r.title), url: String(r.url) }))
 }
 
-function groupLinks(pages: WikiPreview[], links: ReturnType<typeof wikiLinks>, full: boolean) {
-  const normalize = (text: string) => text.toLowerCase().replace(/^\d+[. _-]+/, '').replace(/[^a-z0-9]+/g, ' ').trim()
+export function topicMatcher(pages: WikiPreview[], full: boolean) {
+  const normalize = (text: string) => text.toLowerCase().replace(/^\d+[. _-]+/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   const topics = new Map<string, WikiPreview | null>()
   for (const page of pages) {
     if (!page.path || page.legacyFolder) continue
@@ -85,11 +85,8 @@ function groupLinks(pages: WikiPreview[], links: ReturnType<typeof wikiLinks>, f
     [/\b(boards?|work items?|project management)\b/, 'project management'],
     [/\b(releases?|release notes)\b/, full ? 'releases and delivery' : 'releases']
   ]
-  const fallback = topics.get(full ? 'related wiki pages' : 'related resources')
-  if (!fallback) throw new Error('Wiki template is missing its reference page.')
-  const grouped = new Map<WikiPreview, string[]>()
-  for (const link of links) {
-    const parts = link.path.split('/').reverse().map(normalize).filter(Boolean)
+  return (path: string) => {
+    const parts = path.split('/').reverse().map(normalize).filter(Boolean)
     let target = parts.map(part => topics.get(part)).find(Boolean)
     if (!target) {
       for (const part of parts) {
@@ -97,7 +94,17 @@ function groupLinks(pages: WikiPreview[], links: ReturnType<typeof wikiLinks>, f
         if (match && (target = topics.get(match[1]))) break
       }
     }
-    const page = target ?? fallback
+    return target
+  }
+}
+
+function groupLinks(pages: WikiPreview[], links: ReturnType<typeof wikiLinks>, full: boolean) {
+  const match = topicMatcher(pages, full)
+  const fallback = match(full ? 'Related Wiki Pages' : 'Related Resources')
+  if (!fallback) throw new Error('Wiki template is missing its reference page.')
+  const grouped = new Map<WikiPreview, string[]>()
+  for (const link of links) {
+    const page = match(link.path) ?? fallback
     const lines = grouped.get(page) ?? []
     lines.push(`- [${escape(link.wiki)} · ${escape(link.path)}](<${link.url}>)`)
     grouped.set(page, lines)
@@ -301,7 +308,8 @@ export async function inspectPage(db: DatabaseSync, get: Remote, owner: string, 
     if (!(error instanceof DiscoveryError) || error.status !== 404 || (!interactive && previous?.etag)) throw error
   }
   const revision = digest(JSON.stringify([version, before]))
-  return { version, revision, before, identical, pending: previous?.pending === hash, hash, path, route }
+  const manualEdit = before !== null && !identical && (previous?.owner !== owner || previous.digest !== digest(before))
+  return { version, revision, before, identical, manualEdit, pending: previous?.pending === hash, hash, path, route }
 }
 
 export async function publishPage(db: DatabaseSync, get: Remote, owner: string, target: Publisher,

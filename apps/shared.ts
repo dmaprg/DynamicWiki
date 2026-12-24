@@ -73,6 +73,7 @@ export interface Selection {
 }
 
 export interface WikiPreview {
+  importedFrom?: string
   path: string
   label?: string
   repositoryName?: string
@@ -96,6 +97,7 @@ export interface RecordPage {
 
 export type Layout = 'standard' | 'full'
 export interface WikiPlan {
+  importedCount: number
   linkCount: number
   pages: WikiPreview[]
   snapshot: string
